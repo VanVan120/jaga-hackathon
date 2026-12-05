@@ -7,3 +7,7 @@
 | 10:46 | Coder 1 | B1 | Implement the watcher, incident state, and API using build-task and verify-task. | `8e7fbe4` | Caught out-of-order incident events, premature platform reset, and a stale incident opening during reset. |
 | 11:24 | Coder 1 | B2 | Capture incident evidence and compute signatures using build-task and verify-task. | `5155dd0` | Caught a digit-only secret echoed as a number in resource evidence. Fixed by masking both forms. |
 | 11:45 | Coder 1 | B3 part 1 | Build the approved settings restore, verification, audit log, and M1 wiring. | `2c4472e` | Caught a skipped proposal, a proposal lost during failed reset, a skipped undo after audit failure, and a stalled incident after a history read failed. |
+| 10:43 | Coder 2 | A1 | Build the shop, payment mock and demo traffic. | `4a89504` | No issues found. Checked 23 orders and 7 promo orders in one minute. |
+| 11:20 | Coder 2 | C1 | Build and verify the read-only investigator. | `f665fef` | All six checks passed, including a 12.25-second live rollback recommendation and progress reaching the B1 event stream. |
+| 11:44 | Coder 2 | A2 | Build the local platform and verify all six acceptance criteria. | `10b6f4e` | Replaced 12 K2 placeholder tests with five live HTTP scenarios. All six A2 checks and the seven-port startup smoke test passed. |
+| 11:52 | Coder 2 | A3 part 1 | Break live checkout with a config change and prove that restoring it works. | `c7ffc08` | Both bad settings broke checkout in 149–172 ms. Restoring config recovered checkout in 157–173 ms and preserved existing orders. |

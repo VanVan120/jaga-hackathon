@@ -1,0 +1,28 @@
+{
+  "summary": "Customers could still browse the menu and use the cart, but all three observed checkout attempts failed. The first failure came 30 seconds after release 2 and occurred when the customer left the optional promo code blank.",
+  "causes": [
+    {
+      "cause": "Release 2 broke checkout when the optional promo code was omitted.",
+      "likelihood": "high",
+      "evidence": [
+        "journeys.json shows that checkout worked before the release and failed on all three observed attempts afterward.",
+        "errors.txt records checkout failures when the promo code was omitted, starting 30 seconds after the release recorded in changes.json.",
+        "release_diff.patch shows that release 2 began trimming the promo code without first checking whether it was present."
+      ]
+    }
+  ],
+  "recommended_action": "rollback_release",
+  "action_params": {
+    "to_release": 1
+  },
+  "confidence": 0.99,
+  "why_reversible": "Release 1 previously handled checkout successfully. Rolling back restores that behavior, and the update can be released again after the fix is verified.",
+  "owner_message": {
+    "en": "The latest update caused checkout to fail when customers left the promo code blank. Go back to the previous version so customers can place orders again.",
+    "ms": "Kemas kini terbaru menyebabkan pelanggan gagal membuat pesanan apabila mereka membiarkan ruang kod promosi kosong. Kembali ke versi sebelumnya supaya pelanggan boleh membuat pesanan semula.",
+    "zh": "最近一次更新后，顾客不填优惠码就无法下单。请恢复到上一个版本，让顾客可以重新下单。"
+  },
+  "need_more_evidence": [],
+  "runbook_title": "No matching runbook",
+  "runbook_when": "runbooks_index.md lists no known runbooks."
+}
