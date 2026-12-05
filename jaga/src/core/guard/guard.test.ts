@@ -4,13 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  HOST, JAGA_PATHS, PLATFORM_PATHS, PORTS, SHOP_PATHS, platformPath,
-  type Environment, type LiveEvent, type PlatformChange,
+  HOST, JAGA_PATHS, PLATFORM_PATHS, PORTS, SHOP_PATHS, TIMINGS, platformPath,
+  type Environment, type LiveEvent, type PlatformChange, type Runbook,
 } from '../../../../shared/src/contracts.ts';
 import { requestApproval } from '../../brain/slow-path/approval.ts';
 import { createJagaServer } from '../api/server.ts';
 import { createJagaRuntime } from '../api/runtime.ts';
 import { attachEvidenceCollector } from '../evidence/index.ts';
+import { REGISTRY_VERSION } from './registry.ts';
 
 const epoch = Date.parse('2026-12-05T03:00:00Z');
 let opsDirectory: string;
@@ -101,6 +102,38 @@ function open(f: ReturnType<typeof fixture>, env: Environment) {
   f.runtime.state.transition(incident.id, 'investigating');
   return f.runtime.state.getIncident(incident.id)!;
 }
+
+it.each([
+  { env: 'staging', status: 'resolved', attempts: 1, writes: [{ env: 'staging', version: 6 }] },
+  { env: 'prod', status: 'escalated', attempts: 0, writes: [] },
+] as const)('handles an auto repair on $env with an ask runbook as $status', async ({ env, status, attempts, writes }) => {
+  const f = fixture();
+  f.checkoutDown.prod = env === 'prod';
+  f.checkoutDown.staging = env === 'staging';
+  const runbook: Runbook = {
+    id: 'runbook-payment-settings', title: 'Restore payment settings', when: 'Checkout fails after a settings change.',
+    signature: { change_correlation: 'config', resource_flags: [], dependency_down: [] }, confirm: ['config'],
+    action: 'restore_config', action_params_rule: { version: 'previous_version' }, recreate: {},
+    owner_message: { en: '', ms: '', zh: '' }, level: 'ask', cap: 'auto',
+    successes_in_a_row: 1, real_successes: 1, drills_passed: 0,
+  };
+  const { state, guard } = f.runtime;
+  state.saveRunbook(runbook);
+  const { id } = open(f, env);
+  state.recordStep(id, { detail: 'Confirmed the settings change.' }, { path: 'fast', runbook_id: runbook.id });
+
+  await guard.propose(state.getIncident(id)!, runbook.action, { version: 6 }, 'auto');
+  await vi.advanceTimersByTimeAsync(TIMINGS.staging.journey_interval_ms + TIMINGS.staging.verify_hold_ms);
+
+  expect(f.writes).toEqual(writes);
+  expect(state.getIncident(id)).toMatchObject({ status, attempts, runbook_id: runbook.id });
+  expect(state.snapshot().runbooks[0].level).toBe('ask');
+  expect(f.events.some(({ type }) => type === 'approval.requested')).toBe(false);
+  expect(state.snapshot().audit).toContainEqual(expect.objectContaining({
+    type: 'action', incident_id: id, action: runbook.action, ok: status === 'resolved',
+    layer: 'L1', registry_version: REGISTRY_VERSION,
+  }));
+});
 
 it('restarts the 15-second prod hold after one failed check and measures repair from the new hold', async () => {
   const f = fixture();
