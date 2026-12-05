@@ -7,7 +7,7 @@ import {
   type ChangeActor, type DependencyName, type Environment, type PlatformChange, type PlatformConfig, type PlatformDependencies,
   type PlatformResources, type PlatformStatus, type ShopLog,
 } from '../../../shared/src/contracts.ts';
-import { initialConfig, maskedConfig, validatedSetting } from './config.ts';
+import { initialConfig, maskedConfig, ordersDatabasePath, validateDataPath, validatedSetting } from './config.ts';
 import {
   appendLine, fileInfo, isSecretKey, megabyte, ownDirectory, ownFile, PlatformError, readJson, readLines,
   readText, redactText, removeOwnedSibling, sizeOf, writeJson, writeText,
@@ -35,10 +35,11 @@ async function paymentHealthy(url: string): Promise<boolean> {
   }
 }
 
-async function databaseHealthy(data: string, mockUrl: string, path: string): Promise<boolean> {
+async function databaseHealthy(data: string): Promise<boolean> {
+  const path = ordersDatabasePath(data);
   let database: DatabaseSync | undefined;
   try {
-    await validatedSetting(data, mockUrl, 'DB_PATH', path);
+    await validateDataPath(data, path);
     if (await fileInfo(path)) {
       database = new DatabaseSync(path, { readOnly: true });
       database.exec('PRAGMA busy_timeout = 250');
@@ -264,7 +265,7 @@ export async function startEnvironment(settings: EnvironmentSettings) {
     async dependencies(): Promise<PlatformDependencies> {
       const [payment_provider, database] = await Promise.all([
         probe('payment_provider', () => paymentHealthy(paymentUrl())),
-        probe('database', () => databaseHealthy(data, paymentUrl(), String(config.values.DB_PATH))),
+        probe('database', () => databaseHealthy(data)),
       ]);
       return { payment_provider, database };
     },
