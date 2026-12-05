@@ -27,7 +27,10 @@ const causes = [
   { cause: 'Second possible cause', likelihood: 'low', evidence: ['Independent observation'] },
 ];
 function answer(problem: Problem) {
-  return { ...recorded, causes, recommended_action: problem.action, action_params: problem.params };
+  return {
+    ...recorded, causes, recommended_action: problem.action, action_params: problem.params,
+    runbook_title: 'Restore checkout', runbook_when: 'Customers cannot place an order.',
+  };
 }
 
 const sleep = delay;
@@ -136,6 +139,78 @@ it.each(problems)('uses the recorded $action answer and verifies recovered journ
   expect(f.incident()).toMatchObject({ status: 'resolved', human_needed: true, attempts: 1 });
   expect(f.recordResolved).toHaveBeenCalledTimes(1);
   expect(f.recordResolved).toHaveBeenCalledWith(f.incident(), answer(problem), { action: problem.action, action_params: problem.params });
+});
+
+it('asks the investigation to draft a fix title and symptom sentence without evidence filenames', async () => {
+  vi.useFakeTimers();
+  const f = setup(problems[0]);
+  await vi.advanceTimersByTimeAsync(6_000);
+  await until(() => !!f.find('approval.requested'));
+  const args = JSON.parse(readFileSync(join(f.ops, 'test-invocations.jsonl'), 'utf8').trim()) as string[];
+  const prompt = args.at(-1);
+  expect(prompt).toContain('runbook_title as a short verb phrase');
+  expect(prompt).toContain('Restore the last working payment settings');
+  expect(prompt).toContain('runbook_when as one sentence');
+  expect(prompt).toContain('Checkout fails right after a payment setting was changed.');
+  expect(prompt).toContain('Keep evidence filenames out of both fields.');
+});
+
+it.each([
+  {
+    problem: problems[0],
+    draft: { runbook_title: 'No recorded runbook', runbook_when: 'See /ops/incidents/demo/evidence/RELEASE_DIFF.PATCH.' },
+    title: 'Restore the last working shop version',
+    when: 'The shop stops working after an update.',
+  },
+  {
+    problem: problems[1],
+    draft: { runbook_title: '\t \n', runbook_when: 'See evidence\\CONFIG_DIFF.TXT.' },
+    title: 'Restore the last working shop settings',
+    when: 'The shop stops working after a settings change.',
+  },
+  {
+    problem: problems[2],
+    draft: { runbook_title: 'Check RESOURCES.JSON', runbook_when: '  \t' },
+    title: 'Clear temporary files to free up space',
+    when: 'The shop cannot save orders because storage is full.',
+  },
+  {
+    problem: problems[3],
+    draft: { runbook_title: ' no runbook ', runbook_when: 'See dependencies.json.' },
+    title: 'Switch on pay at pickup',
+    when: 'Checkout fails when the payment company does not respond.',
+  },
+  {
+    problem: problems[0],
+    draft: { runbook_title: 'Restore checkout without a promo code', runbook_when: 'No matching runbook' },
+    title: 'Restore checkout without a promo code',
+    when: 'The shop stops working after an update.',
+  },
+  {
+    problem: problems[1],
+    draft: { runbook_title: 'Check changes.json', runbook_when: 'Checkout fails right after a payment setting was changed.' },
+    title: 'Restore the last working shop settings',
+    when: 'Checkout fails right after a payment setting was changed.',
+  },
+])('saves useful runbook copy for $problem.action from "$draft.runbook_title"', async ({ problem, draft, title, when }) => {
+  vi.useFakeTimers();
+  const investigation = { ...answer(problem), ...draft };
+  const f = setup(problem, [{ answer: investigation }]);
+  await vi.advanceTimersByTimeAsync(6_000);
+  await until(() => !!f.find('approval.requested'));
+  expect((await f.decide('approve')).ok).toBe(true);
+  await vi.advanceTimersByTimeAsync(TIMINGS.prod.verify_hold_ms + 4_000);
+
+  const books = f.runtime.state.snapshot().runbooks;
+  expect(books).toEqual([expect.objectContaining({ action: problem.action, title, when })]);
+  const skill = readFileSync(join(f.ops, '.agents', 'skills', books[0].id, 'SKILL.md'), 'utf8');
+  expect(skill).toContain(`# ${title}\n`);
+  expect(skill).toContain(when);
+  expect(f.recordResolved).toHaveBeenCalledExactlyOnceWith(
+    f.incident(),
+    { ...investigation, runbook_title: title, runbook_when: when },
+    { action: problem.action, action_params: problem.params },
+  );
 });
 
 it.each([problems[0], problems[1], { ...problems[3], params: { flag: 'pay_at_pickup', value: false } }])(
