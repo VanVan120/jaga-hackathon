@@ -113,3 +113,16 @@ export const BUTTON_COPY = {
     zh: "撤销",
   },
 } as const;
+
+export const OWNER_ERROR_COPY = {
+  language: {
+    en: "Could not change the language.",
+    ms: "Bahasa tidak dapat ditukar.",
+    zh: "无法切换语言。",
+  },
+  decision: {
+    en: "Could not send your answer. Try again.",
+    ms: "Jawapan anda tidak dapat dihantar. Cuba lagi.",
+    zh: "无法发送您的答复。请重试。",
+  },
+} as const;

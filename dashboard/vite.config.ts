@@ -9,6 +9,7 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api': `http://${HOST}:${PORTS.jaga}`,
+      '/chaos': `http://${HOST}:${PORTS.world}`,
     },
   },
 });
