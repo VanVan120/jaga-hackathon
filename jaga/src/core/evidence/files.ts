@@ -16,7 +16,7 @@ type Redactor = ReturnType<typeof evidenceRedactor>;
 const descriptions: Record<EvidenceFile, string> = {
   'README.md': 'Guide to the evidence and names for additional requests.',
   'journeys.json': 'Recent menu, cart, and checkout samples for this environment.',
-  'errors.txt': 'Platform log errors grouped by route and message, with the first timestamp and count.',
+  'errors.txt': 'Platform log errors (or failing journeys when no errors were logged) grouped by route and message, with the first timestamp and count.',
   'changes.json': 'Platform change history for the last 30 minutes.',
   'release_diff.patch': 'Diff between the relevant release and its predecessor, when both are available.',
   'config_diff.txt': 'Recorded configuration changes and the current masked settings.',
@@ -29,7 +29,7 @@ const descriptions: Record<EvidenceFile, string> = {
 const readme = [
   '# Incident evidence', '',
   ...EVIDENCE_FILES.map((file) => `- \`${file}\` — ${descriptions[file]}`), '',
-  '## Additional evidence available on request', '',
+  '## Platform sources (request additional evidence by filename above)', '',
   '- `status` — Platform status for this environment.',
   '- `releases` — Release history and the current release.',
   '- `logs` — Additional platform log entries.', '',

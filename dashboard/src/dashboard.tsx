@@ -12,7 +12,8 @@ function percentage(count: number, total: number): string {
 }
 
 function currentIncident(model: DashboardModel): TimelineIncident | undefined {
-  const newestFirst = [...model.incidents].sort((left, right) => Date.parse(right.opened_at) - Date.parse(left.opened_at));
+  const newestFirst = [...model.incidents, ...model.sampleIncidents]
+    .sort((left, right) => Date.parse(right.opened_at) - Date.parse(left.opened_at));
   return newestFirst.find(incidentIsActive) ?? newestFirst[0];
 }
 
