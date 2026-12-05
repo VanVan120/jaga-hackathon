@@ -4,7 +4,7 @@ import { ACTION_COPY } from '../../shared/src/copy.ts';
 import counts from '../build-counts.json';
 import { fixedAloneShare, type DashboardModel, type DashboardSession } from './dashboard-state.ts';
 
-const levels: Record<TrustLevel, string> = { shadow: 'Shadow', ask: 'Ask first', auto: 'Automatic' };
+const levels: Record<TrustLevel, string> = { shadow: 'Shadow', ask: 'L2 Ask permission', auto: 'L1 Automatic' };
 const languages = { en: 'EN', ms: 'BM', zh: '中文' };
 const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
@@ -52,6 +52,16 @@ export function TrustLadder({ model, commands }: PanelProps) {
             </article>
           );
         })}
+        <article className="tab-card">
+          <h3>L3 Restricted: never, even with approval</h3>
+          <ul>
+            <li>Customer data</li>
+            <li>Secrets</li>
+            <li>Files outside the app</li>
+            <li>Messages to customers</li>
+            <li>A third action in one incident</li>
+          </ul>
+        </article>
       </div>
     </>
   );
