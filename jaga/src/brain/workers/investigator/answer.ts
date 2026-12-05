@@ -47,7 +47,7 @@ export function parseAnswer(text: string): InvestigatorAnswer | null {
 
   const answer = value as InvestigatorAnswer;
   if (!ACTION_NAMES.includes(answer.recommended_action) || answer.confidence < 0 || answer.confidence > 1) return null;
-  if (answer.need_more_evidence.some((file) => !(EVIDENCE_FILES as readonly string[]).includes(file))) return null;
+  answer.need_more_evidence = answer.need_more_evidence.filter((file) => EVIDENCE_FILES.some((name) => name === file));
   const { action_params: params } = answer;
   switch (answer.recommended_action) {
     case 'rollback_release':

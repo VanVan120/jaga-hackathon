@@ -63,18 +63,32 @@ export function computeSignature(
 }
 
 export function groupedErrors(logs: ShopLog[], redact: (text: string) => string) {
-  const groups = new Map<string, { first: string; count: number }>();
-  for (const log of logs.filter(isError)) {
+  return groupMessages(logs.filter(isError).map((log) => ({
+    t: log.t, route: log.route, message: log.err || log.msg,
+  })), redact);
+}
+
+export function journeyErrors(journeys: ReturnType<typeof observedJourneys>, failedAt: number, redact: (s: string) => string) {
+  const failures = Object.values(journeys).flat().filter((sample) => !sample.ok && Date.parse(sample.t) >= failedAt);
+  return groupMessages(failures.map((sample) => ({
+    t: sample.t, route: sample.journey + ' journey', message: sample.error ?? 'Journey failed',
+  })), redact);
+}
+
+function groupMessages(entries: {t: string; route: string; message: string}[], redact: (s: string) => string) {
+  const groups = new Map<string, { first: string; latest: string; count: number }>();
+  for (const log of entries) {
     const route = redact(log.route).replace(/[\r\n]+/g, ' ');
-    const key = `${route} ${JSON.stringify(redact(log.err || log.msg))}`;
+    const key = `${route} ${JSON.stringify(redact(log.message))}`;
     const existing = groups.get(key);
     if (existing) {
       existing.count++;
+      if (Date.parse(log.t) > Date.parse(existing.latest)) existing.latest = log.t;
       if (Date.parse(log.t) < Date.parse(existing.first)) existing.first = log.t;
     } else {
-      groups.set(key, { first: log.t, count: 1 });
+      groups.set(key, { first: log.t, latest: log.t, count: 1 });
     }
   }
-  return [...groups].sort(([, left], [, right]) => Date.parse(left.first) - Date.parse(right.first))
+  return [...groups].sort(([, left], [, right]) => Date.parse(right.latest) - Date.parse(left.latest))
     .map(([message, { first, count }]) => `first_seen=${redact(first)} count=${count} ${message}`).join('\n');
 }
