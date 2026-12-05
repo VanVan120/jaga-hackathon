@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { JOURNEY_NAMES } from '../../shared/src/contracts.ts';
-import { incidentIsActive, incidentStatusLabels, type DashboardModel, type DashboardSession, type TimelineIncident } from './dashboard-state.ts';
+import { fixedAloneShare, incidentIsActive, incidentStatusLabels, type DashboardModel, type DashboardSession, type TimelineIncident } from './dashboard-state.ts';
+import { DashboardTabs, type DashboardTab } from './dashboard-tabs.tsx';
 import { DemoControls } from './demo-controls.tsx';
 import { OwnerPhone } from './owner-phone.tsx';
 import type { Theme } from './theme.ts';
@@ -27,9 +28,6 @@ function shopStatus(model: DashboardModel, incident: TimelineIncident | undefine
 
 function Header({ model, incident, theme, onThemeChange, commands }: ViewProps & { incident?: TimelineIncident }) {
   const [state, label] = shopStatus(model, incident);
-  const completed = model.incidents.filter((item) => !incidentIsActive(item));
-  const automaticRepairs = completed.filter((item) => item.status === 'resolved' && item.human_needed === false);
-  const fixedAlone = percentage(automaticRepairs.length, completed.length);
   const nextTheme = theme === 'light' ? 'dark' : 'light';
 
   return (
@@ -44,8 +42,8 @@ function Header({ model, incident, theme, onThemeChange, commands }: ViewProps &
         </div>
         <dl className="summary">
           <div><dt>Shop status</dt><dd className="shop-status" data-status={state}>{label}</dd></div>
-          <div><dt>Fixed alone</dt><dd>{fixedAlone}</dd></div>
-          <div><dt>Runbooks</dt><dd>{model.runbookIds.length}</dd></div>
+          <div><dt>Fixed alone</dt><dd>{fixedAloneShare(model)}</dd></div>
+          <div><dt>Runbooks</dt><dd>{model.details.runbooks.length}</dd></div>
         </dl>
         <button className="theme-toggle" type="button" onClick={() => onThemeChange(nextTheme)}>
           {`Switch to ${nextTheme} mode`}
@@ -125,9 +123,10 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 });
 
-function IncidentPane({ incident }: { incident?: TimelineIncident }) {
+function IncidentPane({ incident, selected }: { incident?: TimelineIncident; selected: boolean }) {
   return (
-    <section className="pane incident-pane" aria-labelledby="incident-title">
+    <section className="pane incident-pane" id="panel-timeline" role={selected ? 'tabpanel' : undefined}
+      aria-labelledby={selected ? 'tab-timeline' : 'incident-title'} tabIndex={selected ? 0 : undefined}>
       <h2 className="pane-title" id="incident-title">Incident timeline</h2>
       {incident ? (
         <>
@@ -161,14 +160,22 @@ export function DashboardView({ model, theme, onThemeChange, commands }: ViewPro
   return (
     <>
       <Header model={model} incident={incident} theme={theme} onThemeChange={onThemeChange} commands={commands} />
-      <main>
-        {model.sample && <p className="sample-notice">Showing sample events</p>}
-        <div className="panes">
-          <ShopPane model={model} />
-          <IncidentPane incident={incident} />
-          <OwnerPhone model={model} commands={commands} />
-        </div>
-      </main>
+      <DashboardBody key={model.resetVersion} model={model} commands={commands} incident={incident} />
     </>
+  );
+}
+
+function DashboardBody({ model, commands, incident }: Pick<ViewProps, 'model' | 'commands'> & { incident?: TimelineIncident }) {
+  const [active, select] = useState<DashboardTab>('timeline');
+  return (
+    <main>
+      {model.sample && <p className="sample-notice">Showing sample events</p>}
+      <div className="panes">
+        <ShopPane model={model} />
+        <IncidentPane incident={incident} selected={active === 'timeline'} />
+        <OwnerPhone model={model} commands={commands} />
+      </div>
+      <DashboardTabs model={model} commands={commands} active={active} select={select} />
+    </main>
   );
 }

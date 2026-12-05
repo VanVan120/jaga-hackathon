@@ -1,0 +1,183 @@
+import { readFileSync } from 'node:fs';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { JAGA_PATHS, type Incident, type JagaState, type LiveEvent, type Runbook } from '../../shared/src/contracts.ts';
+import { createDashboardSession, type DashboardModel } from './dashboard-state.ts';
+import { DashboardView } from './dashboard.tsx';
+
+class TestEventSource extends EventTarget {
+  static current: TestEventSource;
+
+  constructor(readonly url: string) {
+    super();
+    TestEventSource.current = this;
+  }
+
+  close() {}
+
+  send({ type, t, payload }: LiveEvent) {
+    this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type, t, payload }) }));
+  }
+}
+
+const first = '2026-12-05T02:01:00.000Z';
+const second = '2026-12-05T02:01:20.000Z';
+const third = '2026-12-05T02:02:00.000Z';
+const fourth = '2026-12-05T02:02:10.000Z';
+
+const emptyState: JagaState = {
+  journeys: { menu: [], cart: [], checkout: [] }, incidents: [], runbooks: [], metrics: {}, owner_messages: [], audit: [],
+};
+
+const runbook: Runbook = {
+  id: 'restore-settings', title: 'Restore the last working settings', when: 'Checkout stopped after settings changed',
+  signature: { change_correlation: 'config', resource_flags: [], dependency_down: [] },
+  confirm: [], action: 'restore_config', action_params_rule: {}, recreate: {}, owner_message: { en: '', ms: '', zh: '' },
+  level: 'ask', cap: 'auto', successes_in_a_row: 1, real_successes: 1, drills_passed: 0,
+};
+
+let stop: (() => void) | undefined;
+beforeEach(() => vi.stubGlobal('EventSource', TestEventSource));
+afterEach(() => {
+  stop?.();
+  vi.unstubAllGlobals();
+});
+
+function start(snapshot: JagaState = emptyState) {
+  const fetch = vi.fn(async (path: string, _init?: RequestInit) => path === JAGA_PATHS.state
+    ? Response.json(snapshot) : new Response(null, { status: 501 }));
+  vi.stubGlobal('fetch', fetch);
+  let model: DashboardModel;
+  const session = createDashboardSession((next) => { model = next; });
+  stop = session.stop;
+  const source = TestEventSource.current;
+  source.dispatchEvent(new Event('open'));
+  return {
+    fetch, session,
+    markup: () => renderToStaticMarkup(<DashboardView model={model} theme="light" onThemeChange={() => {}} commands={session} />),
+    send: (type: LiveEvent['type'], payload: LiveEvent['payload'], t = first) => source.send({ type, t, payload }),
+  };
+}
+
+function incident(id: string, opened_at: string, human_needed: boolean): Incident {
+  return {
+    id, opened_at, env: 'prod', status: 'resolved', signature: null, path: null, runbook_id: null,
+    steps: [], attempts: 1, time_to_repair_s: 48, affected_orders: 0, human_needed,
+  };
+}
+
+it('places the tab bar after all three panes and selects Timeline first', () => {
+  const markup = start().markup();
+  const tabs = markup.match(/role="tablist"[^>]*>(.*?)<\/[^>]+>\s*<[^>]*role="tabpanel"/s)?.[1] ?? '';
+  expect(markup.indexOf('Owner’s phone')).toBeLessThan(markup.indexOf('role="tablist"'));
+  expect(Array.from(tabs.matchAll(/role="tab"[^>]*>([^<]+)/g), ([, label]) => label)).toEqual([
+    'Timeline', 'Trust ladder', 'Learning', 'Audit log', 'Reports', 'How we built',
+  ]);
+  expect(tabs).toMatch(/aria-selected="true"[^>]*>Timeline<\/button>/);
+});
+
+it('shows runbook counts and promotion history and keeps Run drill usable after HTTP 501', async () => {
+  const page = start({ ...emptyState, runbooks: [runbook] });
+  await vi.waitFor(() => expect(page.markup()).toContain(runbook.title));
+  expect(page.markup()).toContain('Ask first');
+  page.send('ladder.changed', {
+    runbook_id: runbook.id, from: 'ask', to: 'auto',
+    runbook: { ...runbook, level: 'auto', successes_in_a_row: 3, drills_passed: 2 },
+  }, second);
+  page.send('ladder.changed', { runbook_id: runbook.id, from: 'auto', to: 'ask' }, third);
+  const promoted = page.markup();
+  expect(promoted).toContain('Real successes');
+  expect(promoted).toContain('Drills passed');
+  expect(promoted).toContain('Promoted from Ask first to Automatic');
+  expect(promoted).toContain('Demoted from Automatic to Ask first');
+  expect(promoted).toMatch(/Drills passed<\/dt><dd>2<\/dd>/);
+  expect(promoted).toContain('>Run drill</button>');
+
+  await page.session.runDrill(runbook.id);
+  expect(page.fetch).toHaveBeenCalledWith(JAGA_PATHS.drills, expect.objectContaining({
+    method: 'POST', body: JSON.stringify({ runbook_id: runbook.id }),
+  }));
+  expect(page.markup()).toContain('Could not start the drill. Try again.');
+  expect(page.markup()).toMatch(/<button(?![^>]*disabled)[^>]*>Run drill<\/button>/);
+});
+
+it('charts snapshot and live repair times with the fixed-alone share and labels', async () => {
+  const supervised = { ...incident('first', first, false), steps: [{ t: second, status: 'awaiting_approval' }] };
+  const page = start({ ...emptyState, incidents: [supervised] });
+  await vi.waitFor(() => expect(page.markup()).toContain('48 s'));
+  page.send('incident.opened', { incident_id: 'second', env: 'prod', human_needed: false }, second);
+  page.send('incident.resolved', { incident_id: 'second', time_to_repair_s: 12 }, third);
+  page.send('incident.opened', { incident_id: 'third', env: 'prod' }, third);
+  page.send('incident.escalated', { incident_id: 'third' }, fourth);
+
+  const markup = page.markup();
+  const learning = markup.match(/id="panel-learning"[^>]*>(.*?)<\/section>/s)?.[1] ?? '';
+  expect(learning).toMatch(/>33%<[^>]+>[^]*of incidents fixed alone/);
+  expect(learning).toMatch(/Incident first[^]*width:100%[^]*48 s[^]*asked the owner/);
+  expect(learning).toMatch(/Incident second[^]*width:25%[^]*12 s[^]*fixed alone/);
+  expect(learning).not.toContain('Incident third');
+  expect(markup).toContain('<h3>Incident third</h3>');
+});
+
+it('shows the latest audit entries first in everyday language', async () => {
+  const page = start({ ...emptyState, audit: [
+    { t: first, type: 'proposal', action: 'restore_config', ok: true },
+    { t: third, type: 'verification', ok: true },
+    { t: second, type: 'approval', decision: 'approve' },
+  ] });
+  await vi.waitFor(() => expect(page.markup()).toContain('Shop checks passed'));
+  const markup = page.markup();
+  expect(markup.indexOf('Shop checks passed')).toBeLessThan(markup.indexOf('Owner approved the repair'));
+  expect(markup.indexOf('Owner approved the repair')).toBeLessThan(markup.indexOf('Proposed to put back the last settings that worked'));
+  expect(markup).not.toContain('restore_config');
+});
+
+it('shows reports from the existing event, changes languages locally, and clears on reset', async () => {
+  const page = start();
+  expect(page.markup()).toContain('No reports yet');
+  const report = { en: 'Fixed in 12 seconds.', ms: 'Selesai dibaiki dalam 12 saat.', zh: '已在 12 秒内修复。' };
+  page.send('report.ready', { report_id: 'first-report', incident_id: 'first', report }, second);
+  await vi.waitFor(() => expect(page.markup()).toContain(report.en));
+  expect(page.markup()).not.toContain('No reports yet');
+  const languages = page.markup().match(/aria-label="Report language"[^>]*>(.*?)<\/div>/s)?.[1] ?? '';
+  for (const label of ['EN', 'BM', '中文']) expect(languages).toContain(`>${label}</button>`);
+
+  page.session.selectReportLanguage('ms');
+  expect(page.markup()).toContain(report.ms);
+  page.session.selectReportLanguage('zh');
+  expect(page.markup()).toContain(report.zh);
+  expect(page.fetch.mock.calls.map(([path]) => path)).toEqual([JAGA_PATHS.state]);
+  page.send('state.reset', {}, third);
+  expect(page.markup()).toContain('No reports yet');
+  expect(page.markup()).not.toContain(report.zh);
+});
+
+it('keeps No reports yet on a metadata-only sample and shows reports only once text arrives', () => {
+  const page = start();
+  const report = { incident_id: 'sample-incident', report_id: 'sample-report', sample: true };
+  page.send('report.ready', report, first);
+  expect(page.markup()).toContain('No reports yet');
+  expect(page.markup()).not.toContain('Incident sample-incident');
+
+  page.send('report.ready', { ...report, en: 'The shop is working again.' }, second);
+  expect(page.markup()).toContain('The shop is working again.');
+  expect(page.markup()).not.toContain('No reports yet');
+  page.session.selectReportLanguage('zh');
+  expect(page.markup()).toContain('Report text is unavailable in this language.');
+  expect(page.markup()).not.toContain('No reports yet');
+});
+
+it('shows locally editable counts and the four documented Codex worker sandboxes', () => {
+  const markup = start().markup();
+  expect(markup).toContain('cannot change anything, cannot reach the network');
+  expect(markup).toContain('Runbook writer');
+  expect(markup).toContain('drafts folder');
+  expect(markup).toContain('Report writer');
+  expect(markup).toContain('reports folder');
+  expect(markup).toMatch(/Patch engineer[^]*Stretch[^]*separate working copy/);
+  expect(markup).not.toContain('only see the evidence folder');
+  const counts = JSON.parse(readFileSync(new URL('../build-counts.json', import.meta.url), 'utf8'));
+  expect(markup).toContain(`Tasks logged</dt><dd>${counts.tasks}</dd>`);
+  expect(markup).toContain(`Git commits</dt><dd>${counts.commits}</dd>`);
+});
