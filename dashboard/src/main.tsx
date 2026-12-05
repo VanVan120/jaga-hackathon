@@ -1,65 +1,25 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import lightMark from '../../docs/brand/baiki-mark-light.png';
-import darkMark from '../../docs/brand/baiki-mark-dark.png';
-import { initialFeed, subscribeToLiveEvents } from './live-events.ts';
+import { DashboardView } from './dashboard.tsx';
+import { emptyModel, subscribeToDashboard } from './dashboard-state.ts';
+import { readTheme, saveTheme, type Theme } from './theme.ts';
 import './styles.css';
 
-const connectionLabels = {
-  connecting: 'Connecting',
-  live: 'Live',
-  reconnecting: 'Reconnecting',
-};
-
 function Dashboard() {
-  const [{ connection, events }, setFeed] = useState(initialFeed);
-  useEffect(() => subscribeToLiveEvents(setFeed), []);
+  const [model, setModel] = useState(emptyModel);
+  const [theme, setTheme] = useState(() => readTheme(localStorage, matchMedia('(prefers-color-scheme: dark)').matches));
 
-  return (
-    <>
-      <header className="header">
-        <div className="header-content">
-          <div className="brand">
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcSet={darkMark} />
-              <img width="88" height="48" src={lightMark} alt="" />
-            </picture>
-            <div>
-              <p className="brand-name">Baiki</p>
-              <p className="tagline">Detect. Repair. Restore.</p>
-            </div>
-          </div>
-          <p className="connection" data-connection={connection} role="status">
-            {connectionLabels[connection]}
-          </p>
-        </div>
-      </header>
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  useEffect(() => subscribeToDashboard(setModel), []);
 
-      <main>
-        <h1>Live events</h1>
-        {events.length === 0 ? (
-          <p className="empty">Waiting for events…</p>
-        ) : (
-          <ol className="event-list" aria-label="Recent events">
-            {events.map(({ sequence, event }) => (
-              <li className="event" key={sequence}>
-                <div className="event-heading">
-                  <h2>{event.type}</h2>
-                  <time dateTime={event.t} title={event.t}>{formatTime(event.t)}</time>
-                </div>
-                <pre>{JSON.stringify(event.payload, null, 2)}</pre>
-              </li>
-            ))}
-          </ol>
-        )}
-      </main>
-    </>
-  );
-}
+  function chooseTheme(value: Theme) {
+    saveTheme(localStorage, value);
+    setTheme(value);
+  }
 
-function formatTime(timestamp: string): string {
-  const date = new Date(timestamp);
-  return Number.isNaN(date.getTime()) ? timestamp : date.toLocaleTimeString();
+  return <DashboardView model={model} theme={theme} onThemeChange={chooseTheme} />;
 }
 
 createRoot(document.getElementById('root')!).render(<Dashboard />);

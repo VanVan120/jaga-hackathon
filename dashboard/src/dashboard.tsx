@@ -1,0 +1,173 @@
+import React from 'react';
+import { JOURNEY_NAMES } from '../../shared/src/contracts.ts';
+import { incidentIsActive, incidentStatusLabels, type DashboardModel, type TimelineIncident } from './dashboard-state.ts';
+import type { Theme } from './theme.ts';
+
+const journeyLabels = { menu: 'Menu', cart: 'Cart', checkout: 'Checkout' };
+function percentage(count: number, total: number): string {
+  return total ? `${Math.round(count / total * 100)}%` : '—';
+}
+
+function currentIncident(model: DashboardModel): TimelineIncident | undefined {
+  const newestFirst = [...model.incidents].sort((left, right) => Date.parse(right.opened_at) - Date.parse(left.opened_at));
+  return newestFirst.find(incidentIsActive) ?? newestFirst[0];
+}
+
+function shopStatus(model: DashboardModel, incident: TimelineIncident | undefined): [string, string] {
+  if (model.connection !== 'live') return ['waiting', model.connection === 'reconnecting' ? 'Reconnecting' : 'Connecting'];
+  const latestChecks = JOURNEY_NAMES.map((name) => model.journeys[name].at(-1));
+  if ((incident && incidentIsActive(incident)) || latestChecks.some((check) => check?.ok === false)) {
+    return ['failing', 'Shop needs attention'];
+  }
+  if (latestChecks.every((check) => check?.ok)) return ['healthy', 'Healthy'];
+  return ['waiting', 'Waiting for shop checks'];
+}
+
+function Header({ model, incident, theme, onThemeChange }: ViewProps & { incident?: TimelineIncident }) {
+  const [state, label] = shopStatus(model, incident);
+  const completed = model.incidents.filter((item) => !incidentIsActive(item));
+  const automaticRepairs = completed.filter((item) => item.status === 'resolved' && item.human_needed === false);
+  const fixedAlone = percentage(automaticRepairs.length, completed.length);
+  const nextTheme = theme === 'light' ? 'dark' : 'light';
+
+  return (
+    <header className="header">
+      <div className="header-content">
+        <div className="brand">
+          <img width="64" height="64" src={`/brand/baiki-mark-${theme}.png`} alt="" />
+          <div>
+            <h1>Baiki</h1>
+            <p>Detect. Repair. Restore.</p>
+          </div>
+        </div>
+        <dl className="summary">
+          <div><dt>Shop status</dt><dd className="shop-status" data-status={state}>{label}</dd></div>
+          <div><dt>Fixed alone</dt><dd>{fixedAlone}</dd></div>
+          <div><dt>Runbooks</dt><dd>{model.runbookIds.length}</dd></div>
+        </dl>
+        <button className="theme-toggle" type="button" onClick={() => onThemeChange(nextTheme)}>
+          {`Switch to ${nextTheme} mode`}
+        </button>
+      </div>
+    </header>
+  );
+}
+
+const minutesShown = 5;
+const millisecondsPerMinute = 60_000;
+
+function minuteCharts(model: DashboardModel) {
+  const checks = JOURNEY_NAMES.flatMap((journey) => model.journeys[journey].map((check) => ({ ...check, journey })));
+  if (!checks.length) return { passes: [], failures: [] };
+
+  const minuteOf = (time: string) => Math.floor(Date.parse(time) / millisecondsPerMinute);
+  const latest = Math.max(...checks.map(({ t }) => minuteOf(t)));
+  const first = latest - minutesShown + 1;
+  const passes = Array<number>(minutesShown).fill(0);
+  const failures = Array<number>(minutesShown).fill(0);
+  for (const { t, ok, journey } of checks) {
+    const minute = minuteOf(t) - first;
+    if (minute < 0) continue;
+    if (!ok) failures[minute] += 1;
+    if (ok && journey === 'checkout') passes[minute] += 1;
+  }
+  return { passes, failures };
+}
+
+function MiniChart({ label, values }: { label: string; values: number[] }) {
+  const maximum = Math.max(1, ...values);
+  return (
+    <figure className="mini-chart">
+      <figcaption>{label}</figcaption>
+      {values.length > 0 ? (
+        <>
+          <div className="plot" role="img" aria-label={`${label}, last five minutes: ${values.join(', ')}`}>
+            {values.map((value, index) => (
+              <span className="bar-track" key={index}>
+                <span className="bar" style={{ height: `${value / maximum * 100}%` }} />
+              </span>
+            ))}
+          </div>
+          <p>{`Latest minute: ${values.at(-1)}`}</p>
+        </>
+      ) : <p>Waiting for checks</p>}
+    </figure>
+  );
+}
+
+function ShopPane({ model }: { model: DashboardModel }) {
+  const charts = minuteCharts(model);
+  return (
+    <section className="pane" aria-labelledby="shop-title">
+      <h2 className="pane-title" id="shop-title">The shop</h2>
+      <h3>Journey success</h3>
+      <dl className="journeys">
+        {JOURNEY_NAMES.map((name) => {
+          const checks = model.journeys[name].slice(-30);
+          return (
+            <div key={name}>
+              <dt>{journeyLabels[name]}</dt>
+              <dd title={checks.length ? 'Last 30 checks' : 'No checks received'}>{percentage(checks.filter(({ ok }) => ok).length, checks.length)}</dd>
+            </div>
+          );
+        })}
+      </dl>
+      <MiniChart label="Checkout passes / min" values={charts.passes} />
+      <MiniChart label="Failed checks / min" values={charts.failures} />
+    </section>
+  );
+}
+
+const timeFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+function IncidentPane({ incident }: { incident?: TimelineIncident }) {
+  return (
+    <section className="pane incident-pane" aria-labelledby="incident-title">
+      <h2 className="pane-title" id="incident-title">Incident timeline</h2>
+      {incident ? (
+        <>
+          <div className="incident-heading">
+            <h3>{`Incident ${incident.id}`}</h3>
+            <p>{incidentStatusLabels[incident.status]}</p>
+          </div>
+          <ol className="timeline" aria-live="polite" aria-relevant="additions">
+            {incident.lines.map(({ t, text }, index) => (
+              <li className="timeline-line" key={`${incident.id}-${t}-${index}`}>
+                <time dateTime={t}>{timeFormatter.format(new Date(t))}</time>
+                <span>{text}</span>
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : <p className="empty">No incident detected</p>}
+    </section>
+  );
+}
+
+interface ViewProps {
+  model: DashboardModel;
+  theme: Theme;
+  onThemeChange: (theme: Theme) => void;
+}
+
+export function DashboardView({ model, theme, onThemeChange }: ViewProps) {
+  const incident = currentIncident(model);
+  return (
+    <>
+      <Header model={model} incident={incident} theme={theme} onThemeChange={onThemeChange} />
+      <main>
+        {model.sample && <p className="sample-notice">Showing sample events</p>}
+        <div className="panes">
+          <ShopPane model={model} />
+          <IncidentPane incident={incident} />
+          <aside className="pane" aria-labelledby="owner-title">
+            <h2 className="pane-title" id="owner-title">Owner’s phone</h2>
+            <p className="empty">Owner messages will appear here.</p>
+          </aside>
+        </div>
+      </main>
+    </>
+  );
+}
