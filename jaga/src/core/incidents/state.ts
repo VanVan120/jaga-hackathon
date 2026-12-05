@@ -131,6 +131,17 @@ export function createStateStore(
     }
   }
 
+  function recordStep(id: string, fields: { detail: string; [key: string]: unknown },
+    route?: Pick<Incident, 'path' | 'runbook_id'>) {
+    const incident = state.incidents.find(entry => entry.id === id);
+    if (incident?.status !== 'investigating') return;
+    const t = new Date().toISOString();
+    const step = { ...structuredClone(fields), t };
+    const updated = { ...incident, ...route, steps: [...incident.steps, step] };
+    commit({ ...state, incidents: state.incidents.map(entry => entry.id === id ? updated : entry) });
+    publish({ type: 'incident.step', t, payload: { ...fields, incident_id: id } });
+  }
+
   function saveRunbook(runbook: Runbook) {
     const entry = structuredClone(runbook);
     const runbooks = state.runbooks.some(({ id }) => id === entry.id)
@@ -145,5 +156,5 @@ export function createStateStore(
     return () => commit(previous);
   }
 
-  return { snapshot, getIncident, openIncident, transition, recordSamples, saveRunbook, clearForReset };
+  return { snapshot, getIncident, openIncident, transition, recordStep, recordSamples, saveRunbook, clearForReset };
 }

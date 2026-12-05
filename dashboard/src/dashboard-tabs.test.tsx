@@ -77,10 +77,41 @@ it('places the tab bar after all three panes and selects Timeline first', () => 
   expect(tabs).toMatch(/aria-selected="true"[^>]*>Timeline<\/button>/);
 });
 
+it('names the three trust levels on their runbook cards', async () => {
+  const page = start({ ...emptyState, runbooks: [
+    runbook,
+    { ...runbook, id: 'clear-space', title: 'Clear temporary files', level: 'auto' },
+    { ...runbook, id: 'restart', title: 'Restart the shop', level: 'shadow' },
+  ] });
+  await vi.waitFor(() => expect(page.markup()).toContain(runbook.title));
+
+  const trust = page.markup().match(/id="panel-trust"[^>]*>(.*?)<\/section>/s)?.[1] ?? '';
+  const cards = Array.from(trust.matchAll(/<h3>([^<]+)<\/h3><p[^>]*>([^<]+)<\/p>/g), ([, title, level]) => [title, level]);
+  expect(cards).toEqual([
+    [runbook.title, 'L2 Ask permission'],
+    ['Clear temporary files', 'L1 Automatic'],
+    ['Restart the shop', 'Shadow'],
+  ]);
+});
+
+it('lists exactly the five L3 restrictions on the Trust ladder even without runbooks', () => {
+  const markup = start().markup();
+  const trust = markup.match(/id="panel-trust"[^>]*>(.*?)<\/section>/s)?.[1] ?? '';
+  expect(trust).toContain('No runbooks yet');
+  const restrictions = trust.match(/<h3>L3 Restricted: never, even with approval<\/h3><ul[^>]*>(.*?)<\/ul><\/article>/s)?.[1] ?? '';
+  expect(Array.from(restrictions.matchAll(/<li[^>]*>([^<]+)<\/li>/g), ([, label]) => label)).toEqual([
+    'Customer data',
+    'Secrets',
+    'Files outside the app',
+    'Messages to customers',
+    'A third action in one incident',
+  ]);
+});
+
 it('shows runbook counts and promotion history and keeps Run drill usable after HTTP 501', async () => {
   const page = start({ ...emptyState, runbooks: [runbook] });
   await vi.waitFor(() => expect(page.markup()).toContain(runbook.title));
-  expect(page.markup()).toContain('Ask first');
+  expect(page.markup()).toContain('L2 Ask permission');
   page.send('ladder.changed', {
     runbook_id: runbook.id, from: 'ask', to: 'auto',
     runbook: { ...runbook, level: 'auto', successes_in_a_row: 3, drills_passed: 2 },
@@ -89,8 +120,8 @@ it('shows runbook counts and promotion history and keeps Run drill usable after 
   const promoted = page.markup();
   expect(promoted).toContain('Real successes');
   expect(promoted).toContain('Drills passed');
-  expect(promoted).toContain('Promoted from Ask first to Automatic');
-  expect(promoted).toContain('Demoted from Automatic to Ask first');
+  expect(promoted).toContain('Promoted from L2 Ask permission to L1 Automatic');
+  expect(promoted).toContain('Demoted from L1 Automatic to L2 Ask permission');
   expect(promoted).toMatch(/Drills passed<\/dt><dd>2<\/dd>/);
   expect(promoted).toContain('>Run drill</button>');
 

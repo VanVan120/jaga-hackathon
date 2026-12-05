@@ -1,7 +1,8 @@
 import { lstatSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOST, PLATFORM_PATHS, PORTS } from '../../../../shared/src/contracts.ts';
-import { attachM1Approval } from '../approvals/m1.ts';
+import { createIncidentPaths, type SlowPathOptions } from '../../brain/slow-path/index.ts';
+import { watchInvestigations } from '../../brain/slow-path/route.ts';
 import { createAuditLog } from '../audit/index.ts';
 import { createGuard } from '../guard/index.ts';
 import { attachOwner } from '../owner/index.ts';
@@ -56,7 +57,7 @@ function resetError(error: string, status: number) {
   return Response.json({ ok: false, error }, { status });
 }
 
-export function createJagaRuntime(opsDirectory: string, transport: typeof fetch = fetch) {
+export function createJagaRuntime(opsDirectory: string, transport: typeof fetch = fetch, options: SlowPathOptions = {}) {
   const events = createEvents();
   const audit = createAuditLog(opsDirectory);
   let resetting: Promise<Response> | undefined;
@@ -65,7 +66,20 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
   const watcher = createWatcher(state, transport);
   const guard = createGuard(state, events, audit, transport, () => resetting);
   const owner = attachOwner(opsDirectory, state, events, guard, transport);
-  attachM1Approval(state, events, guard);
+  let stopWatching: (() => void) | undefined;
+
+  function startWatching() {
+    if (stopWatching) return stopWatching;
+    const stopPaths = options.command === false ? undefined : watchInvestigations(state, events,
+      createIncidentPaths(opsDirectory, state, events, guard, () => resetting, options));
+    const stopWatcher = watcher.start();
+    stopWatching = () => {
+      stopPaths?.();
+      stopWatcher();
+      stopWatching = undefined;
+    };
+    return stopWatching;
+  }
 
   async function performReset() {
     let finishRunbookRemoval: ReturnType<typeof stageRunbookRemoval>;
@@ -138,7 +152,7 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
     state,
     guard,
     subscribe: events.subscribe,
-    startWatching: watcher.start,
+    startWatching,
     respond: createResponder({
       state: { snapshot: owner.snapshot, getIncident: state.getIncident }, stream: events.stream,
       reset, decideApproval: guard.decide, undo: owner.undo, updateSettings: owner.updateSettings,
