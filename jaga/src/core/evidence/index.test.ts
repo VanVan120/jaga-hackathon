@@ -50,6 +50,7 @@ function platform(options: {
   down?: boolean;
   logs?: ShopLog[];
   releaseAt?: number;
+  patch?: string;
   env?: Environment;
   unavailable?: string;
 } = {}) {
@@ -92,7 +93,7 @@ function platform(options: {
       case platformPath('release_diff', env):
         expect(url.searchParams.get('from')).toBe('7');
         expect(url.searchParams.get('to')).toBe('12');
-        return new Response(`+ checkout warning ${secret} ${nestedSecret} ${historicalSecret}\n+ payment_password='${patchSecret}'`);
+        return new Response(options.patch ?? `+ checkout warning ${secret} ${nestedSecret} ${historicalSecret}\n+ payment_password='${patchSecret}'`);
       default:
         throw new Error(`Unexpected evidence request ${url.pathname}`);
     }
@@ -472,4 +473,37 @@ it('preserves literal config setting names when they contain a known secret valu
   ]);
   expect(read('config_diff.txt')).toContain('"key": "PAYMENT_URL"');
   expect(read('errors.txt')).toContain(SECRET_MASK + ' and ' + SECRET_MASK);
+});
+
+it('records current journey errors when platform logs contain no errors', async () => {
+  const { runtime } = start();
+  const { id, read } = open(runtime);
+  await waitForSignature(runtime, id);
+  const errors = read('errors.txt');
+  expect(errors).toContain('checkout journey');
+  expect(errors).toContain(`first_seen=${iso(firstFailure)} count=3`);
+  expect(errors).toContain('Checkout failed');
+  expect(errors).not.toContain('Old failure');
+  expect(errors).not.toContain(secret);
+});
+
+it('masks sensitive quoted, computed and Unicode-escaped assignments in stored errors and release diffs', async () => {
+  const assignments = [
+    '{"PAYMENT_SECRET v2":"planted-space"}',
+    'settings["PAYMENT_SECRET@v2"] = "planted-punctuation"',
+    String.raw`{"PAYMENT_SECR\u0045T":"planted-unicode"}`,
+  ];
+  const { runtime } = start({
+    changes: [releaseChange],
+    patch: ['+public change', ...assignments.map(line => '+' + line)].join('\n'),
+    logs: assignments.map(msg => ({ t:iso(firstFailure), level:'error', route:'/api/checkout', status:500, msg })),
+  });
+  const { id, read } = open(runtime);
+  await waitForSignature(runtime, id);
+  for (const name of ['errors.txt', 'release_diff.patch']) {
+    expect(read(name)).toContain(SECRET_MASK);
+    expect(read(name)).not.toContain('planted-');
+  }
+  expect(read('release_diff.patch')).toContain('+public change');
+  expect(read('errors.txt')).toContain('/api/checkout');
 });

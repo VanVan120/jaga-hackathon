@@ -33,6 +33,7 @@ export function createRunbookStore(
   opsDirectory: string,
   state: Pick<ReturnType<typeof createStateStore>, 'saveRunbook' | 'snapshot'>,
   publish: (event: LiveEvent<'runbook.created'>) => void,
+  { ladderRecordsSuccess = false } = {},
 ) {
   const root = opsRoot(opsDirectory);
 
@@ -63,6 +64,7 @@ export function createRunbookStore(
     const sameFix = existing?.action === repair.action
       && JSON.stringify(existing.action_params_rule) === JSON.stringify(rule)
       && configRecipeKey(existing.recreate.config) === evidence.config?.key;
+    const initialCount = ladderRecordsSuccess ? 0 : 1;
     const runbook: Runbook = {
       id: existing?.id ?? runbookId(title, current), title, when,
       signature: structuredClone(signature), confirm: confirmationChecks(signature),
@@ -71,12 +73,12 @@ export function createRunbookStore(
         en: mask.text(copy.owner_message.en), ms: mask.text(copy.owner_message.ms), zh: mask.text(copy.owner_message.zh),
       },
       level: sameFix ? existing.level : 'ask', cap: sameFix ? existing.cap : 'auto',
-      successes_in_a_row: sameFix ? existing.successes_in_a_row : 1,
-      real_successes: sameFix ? existing.real_successes : 1,
+      successes_in_a_row: sameFix ? existing.successes_in_a_row : initialCount,
+      real_successes: sameFix ? existing.real_successes : initialCount,
       drills_passed: sameFix ? existing.drills_passed : 0,
     };
     const next = existing ? current.map((entry) => entry.id === existing.id ? runbook : entry) : [...current, runbook];
-    saveRunbookFiles(root, runbook.id, runbookSkill(runbook), runbooksIndex(next, mask), () => state.saveRunbook(runbook));
+    saveRunbookFiles(root, runbook.id, runbookSkill(runbook), runbooksIndex(next, mask), () => state.saveRunbook(runbook, incident.id));
     if (!existing) {
       publish({ type: 'runbook.created', t: new Date().toISOString(), payload: {
         runbook_id: runbook.id, incident_id: incident.id, title: runbook.title, level: runbook.level,

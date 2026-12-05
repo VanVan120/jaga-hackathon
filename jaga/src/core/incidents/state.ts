@@ -142,12 +142,16 @@ export function createStateStore(
     publish({ type: 'incident.step', t, payload: { ...fields, incident_id: id } });
   }
 
-  function saveRunbook(runbook: Runbook) {
+  function saveRunbook(runbook: Runbook, resolvedIncidentId?: string) {
     const entry = structuredClone(runbook);
     const runbooks = state.runbooks.some(({ id }) => id === entry.id)
       ? state.runbooks.map((existing) => existing.id === entry.id ? entry : existing)
       : [...state.runbooks, entry];
-    commit({ ...state, runbooks });
+    const incidents = resolvedIncidentId
+      ? state.incidents.map(incident => incident.id === resolvedIncidentId && incident.status === 'resolved'
+        ? { ...incident, runbook_id: runbook.id } : incident)
+      : state.incidents;
+    commit({ ...state, runbooks, incidents });
   }
 
   function clearForReset() {

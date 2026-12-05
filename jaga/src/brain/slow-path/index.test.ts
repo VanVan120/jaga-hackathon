@@ -6,11 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   JAGA_PATHS, PORTS, SHOP_PATHS, TIMINGS, platformPath,
-  type LiveEvent, type PlatformChange,
+  type LiveEvent, type PlatformChange, type Runbook,
 } from '../../../../shared/src/contracts.ts';
 import { ACTION_COPY, OWNER_COPY, SAFETY_COPY } from '../../../../shared/src/copy.ts';
 import { createJagaRuntime } from '../../core/api/runtime.ts';
 import { attachEvidenceCollector } from '../../core/evidence/index.ts';
+import { recordLadderResult } from '../ladder/index.ts';
 import recorded from '../workers/investigator/recorded-answer.json';
 
 const command = { file: process.execPath, args: [fileURLToPath(new URL('../workers/investigator/fake-codex.mjs', import.meta.url))] };
@@ -43,7 +44,9 @@ async function until(check: () => boolean, timeout = 2_000) {
   expect(check()).toBe(true);
 }
 
-function setup(problem: Problem, responses: unknown[] = [{ answer: answer(problem) }]) {
+type StartDrills = (runbook: Runbook) => void | Promise<void>;
+
+function setup(problem: Problem, responses: unknown[] = [{ answer: answer(problem) }], startDrillsForRunbook?: StartDrills) {
   const ops = mkdtempSync(join(tmpdir(), 'jaga-c2-'));
   writeFileSync(join(ops, 'test-responses.json'), JSON.stringify(responses));
   cleanups.push(() => rmSync(ops, { recursive: true, force: true }));
@@ -52,6 +55,12 @@ function setup(problem: Problem, responses: unknown[] = [{ answer: answer(proble
   let disk = problem.action === 'free_disk_space' ? 99 : 20;
   const providerDown = problem.action === 'set_flag';
   let pickup = false;
+  let blocked = false;
+  let onReadReleases: (() => void) | undefined;
+  function repeatRelease() {
+    release = 5;
+    changes.push({ t: new Date().toISOString(), type: 'release', actor: 'developer', detail: { release, previous_release: 4 } });
+  }
   const t = new Date(Date.now() - 1_000).toISOString();
   const changes: PlatformChange[] = [];
   if (release === 5) changes.push({ t, type: 'release', actor: 'developer', detail: { release, previous_release: 4 } });
@@ -64,7 +73,7 @@ function setup(problem: Problem, responses: unknown[] = [{ answer: answer(proble
         case SHOP_PATHS.menu: return Response.json([{ id: 'rice', name: 'Rice', price: 4 }]);
         case SHOP_PATHS.cart: return Response.json({ cart_id: 'cart' });
         case SHOP_PATHS.checkout: {
-          if (port === String(PORTS.shop.prod) && (release === 5 || version === 7 || disk >= 95 || (providerDown && !pickup))) {
+          if (port === String(PORTS.shop.prod) && (blocked || release === 5 || version === 7 || disk >= 95 || (providerDown && !pickup))) {
             return new Response(null, { status: 503 });
           }
           return Response.json({ order_id: 'order', payment: pickup ? 'pay_at_pickup' : 'card' });
@@ -81,6 +90,7 @@ function setup(problem: Problem, responses: unknown[] = [{ answer: answer(proble
       return Response.json({});
     }
     switch (path) {
+      case platformPath('status', 'prod'): return Response.json({ release });
       case platformPath('logs', 'prod'): return Response.json([]);
       case platformPath('changes', 'prod'): return Response.json(changes);
       case platformPath('config', 'prod'): return Response.json({ version, values: { pay_at_pickup: pickup } });
@@ -88,20 +98,23 @@ function setup(problem: Problem, responses: unknown[] = [{ answer: answer(proble
       case platformPath('dependencies', 'prod'): return Response.json({
         payment_provider: { status: providerDown ? 'down' : 'up' }, database: { status: 'up' },
       });
-      case platformPath('releases', 'prod'): return Response.json([4, 5].map(n => ({ n, created_at: t, current: n === release })));
+      case platformPath('releases', 'prod'):
+        onReadReleases?.();
+        return Response.json([4, 5].map(n => ({ n, created_at: t, current: n === release })));
       case platformPath('release_diff', 'prod'): return new Response('Checkout now requires a promo code.');
       default: throw new Error('Unexpected platform read ' + path);
     }
   };
   const recordResolved = vi.fn();
-  const runtime = createJagaRuntime(ops, transport, { command, recordResolved });
+  const runtime = createJagaRuntime(ops, transport, { command, recordResolved, startDrillsForRunbook });
   const events: LiveEvent[] = [];
   cleanups.push(runtime.subscribe(event => events.push(event)), attachEvidenceCollector(runtime, ops, transport), runtime.startWatching());
   const find = (type: LiveEvent['type']) => events.find(event => event.type === type);
   const incident = () => runtime.state.snapshot().incidents[0];
   const decide = (decision: 'approve' | 'deny') => runtime.respond('POST',
     JAGA_PATHS.approval.replace(':id', String(find('approval.requested')?.payload.approval_id)), async () => ({ decision }));
-  return { ops, runtime, events, writes, find, incident, decide, recordResolved };
+  return { ops, runtime, events, writes, find, incident, decide, recordResolved, repeatRelease,
+    blockCheckout: () => { blocked = true; }, whenReadingReleases: (fn: () => void) => { onReadReleases = fn; } };
 }
 
 it.each(problems)('uses the recorded $action answer and verifies recovered journeys only after B4 approval', async problem => {
@@ -251,4 +264,184 @@ it('requires a guard verification for the proposed action before recording a res
   await vi.advanceTimersByTimeAsync(0);
   expect(f.find('verify.passed')).toBeUndefined();
   expect(f.recordResolved).not.toHaveBeenCalled();
+});
+
+async function resolveFirstRelease(startDrillsForRunbook?: StartDrills) {
+  vi.useFakeTimers();
+  const first = problems[0];
+  const f = setup(first, [{ answer: answer(first) }, { answer: answer(first) }], startDrillsForRunbook);
+  await vi.advanceTimersByTimeAsync(6_000);
+  await until(() => !!f.find('approval.requested'));
+  expect((await f.decide('approve')).ok).toBe(true);
+  await vi.advanceTimersByTimeAsync(TIMINGS.prod.verify_hold_ms + 4_000);
+  expect(f.incident().status).toBe('resolved');
+  return f;
+}
+
+it('creates one linked runbook within one second of the verified slow fix and counts exactly one real success', async () => {
+  const f = await resolveFirstRelease();
+  const books = f.runtime.state.snapshot().runbooks;
+  expect(books).toHaveLength(1);
+  expect(books[0]).toMatchObject({ level: 'ask', successes_in_a_row: 1, real_successes: 1, drills_passed: 0 });
+  expect(f.incident().runbook_id).toBe(books[0].id);
+  expect(Date.parse(f.find('runbook.created')!.t) - Date.parse(f.find('verify.passed')!.t)).toBeLessThan(1_000);
+  expect(readFileSync(join(f.ops, 'test-invocations.jsonl'), 'utf8').trim().split('\n')).toHaveLength(1);
+});
+
+it('promotes after two C4 drill results and verifies the next matching repair alone in under ten seconds', async () => {
+  const startDrills = vi.fn<StartDrills>();
+  const f = await resolveFirstRelease(startDrills);
+  const [book] = f.runtime.state.snapshot().runbooks;
+  expect(startDrills).toHaveBeenCalledExactlyOnceWith(book);
+  expect(book).toMatchObject({ id: f.incident().runbook_id, successes_in_a_row: 1, real_successes: 1 });
+  for (let drill = 0; drill < 2; drill++) recordLadderResult(f.runtime.state, f.runtime.events, book.id, 'drill', true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.events.filter(e => e.payload.key === 'promoted')).toHaveLength(1);
+  f.repeatRelease();
+  await vi.advanceTimersByTimeAsync(6_000 + TIMINGS.prod.verify_hold_ms + 4_000);
+  const { incidents, runbooks } = f.runtime.state.snapshot();
+  expect(incidents[1]).toMatchObject({ path: 'fast', runbook_id: book.id, attempts: 1, status: 'resolved', human_needed: false });
+  expect(incidents[1].time_to_repair_s).toBeGreaterThanOrEqual(0);
+  expect(incidents[1].time_to_repair_s).toBeLessThan(10);
+  expect(runbooks).toHaveLength(1);
+  expect(startDrills).toHaveBeenCalledTimes(1);
+  expect(runbooks[0]).toMatchObject({ level: 'auto', successes_in_a_row: 4, real_successes: 2, drills_passed: 2 });
+  expect(f.events.filter(e => e.type === 'runbook.created')).toHaveLength(1);
+  expect(f.events.filter(e => e.type === 'approval.requested')).toHaveLength(1);
+  expect(f.events.filter(e => e.payload.key === 'auto_fixed')).toHaveLength(1);
+  expect(f.writes).toEqual(Array.from({ length: 2 }, () => ({ path: platformPath('rollback', 'prod'), params: { to_release: 4 } })));
+  expect(readFileSync(join(f.ops, 'test-invocations.jsonl'), 'utf8').trim().split('\n')).toHaveLength(1);
+});
+
+function seedRelease(f: ReturnType<typeof setup>, edits: Partial<Runbook> = {}) {
+  const book: Runbook = {
+    id: 'runbook-checkout', title: 'Restore checkout', when: 'A deployment broke checkout',
+    signature: { change_correlation: 'release', dependency_down: [], resource_flags: [] }, confirm: ['release'],
+    action: 'rollback_release', action_params_rule: { to_release: 'previous_release' }, recreate: { release: 5 },
+    owner_message: recorded.owner_message, level: 'auto', cap: 'auto', successes_in_a_row: 3,
+    real_successes: 1, drills_passed: 2, ...edits,
+  };
+  f.runtime.state.saveRunbook(book);
+  return book;
+}
+
+it('uses the effective ask ceiling on a known repair and waits for approval without investigation', async () => {
+  vi.useFakeTimers();
+  const f = setup(problems[0]);
+  const book = seedRelease(f, { cap: 'ask' });
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(f.incident()).toMatchObject({ runbook_id: book.id, path: 'fast', status: 'awaiting_approval' });
+  expect(f.find('approval.requested')?.payload.level).toBe('ask');
+  expect(f.writes).toEqual([]);
+  expect(f.find('investigator.progress')).toBeUndefined();
+});
+
+it('records a shadow proposal and alerts the owner without approval or shop writes', async () => {
+  vi.useFakeTimers();
+  const f = setup(problems[0]);
+  const book = seedRelease(f, { level: 'shadow' });
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(f.incident()).toMatchObject({ runbook_id: book.id, path: 'fast', status: 'escalated', attempts: 0 });
+  expect(f.events).toContainEqual(expect.objectContaining({ type: 'incident.step', payload: expect.objectContaining({ action: book.action, level: 'shadow' }) }));
+  expect(f.events.some(e => e.payload.key === 'escalate')).toBe(true);
+  expect(f.find('approval.requested')).toBeUndefined();
+  expect(f.writes).toEqual([]);
+});
+
+it('invokes the slow path if the known runbook fails a confirmation check', async () => {
+  vi.useFakeTimers();
+  const f = setup(problems[0]);
+  seedRelease(f, { confirm: ['release', 'disk_full'] });
+  await vi.advanceTimersByTimeAsync(6_000);
+  await until(() => !!f.find('approval.requested'));
+  expect(f.incident()).toMatchObject({ runbook_id: null, path: 'slow', status: 'awaiting_approval' });
+  expect(f.find('investigator.progress')).toBeDefined();
+  expect(f.writes).toEqual([]);
+});
+
+it('records a failed known verification once and investigates the next cause', async () => {
+  vi.useFakeTimers();
+  const f = setup(problems[0]);
+  const book = seedRelease(f);
+  f.blockCheckout();
+  await vi.advanceTimersByTimeAsync(6_000 + TIMINGS.prod.verify_timeout_ms);
+  expect(f.find('verify.failed')).toBeDefined();
+  await until(() => !!f.find('investigator.progress'));
+  expect(f.events.filter(e => e.type === 'ladder.changed').map(e => e.payload)).toEqual([
+    expect.objectContaining({ runbook_id: book.id, from: 'auto', to: 'ask', reason: 'failure', real_successes: 0 }),
+  ]);
+  expect(f.writes).toEqual([4, 5].map(to_release => ({ path: platformPath('rollback', 'prod'), params: { to_release } })));
+  await until(() => !!f.find('incident.escalated'));
+});
+
+it('links owner undo of the first learned repair to exactly one C4 demotion', async () => {
+  const f = await resolveFirstRelease();
+  const path = JAGA_PATHS.undo.replace(':incident_id', f.incident().id);
+  expect((await f.runtime.respond('POST', path)).ok).toBe(true);
+  expect((await f.runtime.respond('POST', path)).ok).toBe(false);
+  const [book] = f.runtime.state.snapshot().runbooks;
+  expect(book).toMatchObject({ level: 'shadow', real_successes: 0, successes_in_a_row: 0 });
+  expect(f.events.filter(e => e.type === 'ladder.changed').map(e => e.payload)).toEqual([
+    expect.objectContaining({ runbook_id: book.id, from: 'ask', to: 'shadow', reason: 'undo' }),
+  ]);
+});
+
+it('blocks an approved repair when its linked runbook was demoted to shadow while waiting', async () => {
+  vi.useFakeTimers();
+  const f = setup(problems[0]);
+  const book = seedRelease(f, { level: 'ask' });
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(f.incident().status).toBe('awaiting_approval');
+  recordLadderResult(f.runtime.state, f.runtime.events, book.id, 'real', false);
+  await f.decide('approve');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.writes).toEqual([]);
+  expect(f.incident()).toMatchObject({ status: 'escalated', attempts: 0 });
+  expect(f.events.some(e => e.payload.key === 'escalate')).toBe(true);
+  expect(f.runtime.state.snapshot().audit).toContainEqual(expect.objectContaining({ type: 'action', ok: false }));
+});
+
+it('blocks an automatic write when the final platform readiness read races with a demotion', async () => {
+  vi.useFakeTimers();
+  const f = setup(problems[0]);
+  const book = seedRelease(f);
+  let demoted = false;
+  f.whenReadingReleases(() => {
+    if (!demoted && f.runtime.state.snapshot().audit.some(e => e.type === 'proposal' && e.ok && e.level === 'auto')) {
+      demoted = true;
+      recordLadderResult(f.runtime.state, f.runtime.events, book.id, 'undo', false);
+    }
+  });
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(demoted).toBe(true);
+  expect(f.writes).toEqual([]);
+  expect(f.incident()).toMatchObject({ status: 'escalated', attempts: 0 });
+  expect(f.events.some(e => e.payload.key === 'escalate')).toBe(true);
+});
+
+it('blocks an automatic write when an action.started subscriber demotes its runbook', async () => {
+  vi.useFakeTimers();
+  const f = setup(problems[0]);
+  const book = seedRelease(f);
+  cleanups.push(f.runtime.subscribe(({ type }) => {
+    if (type === 'action.started') recordLadderResult(f.runtime.state, f.runtime.events, book.id, 'undo', false);
+  }));
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(f.writes).toEqual([]);
+  expect(f.incident().status).toBe('escalated');
+  expect(f.find('action.finished')?.payload.ok).toBe(false);
+});
+
+it('keeps a verified repair resolved when drill startup rejects', async () => {
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const startDrills = vi.fn<StartDrills>().mockRejectedValue(new Error('Staging unavailable'));
+    const f = await resolveFirstRelease(startDrills);
+    expect(startDrills).toHaveBeenCalledTimes(1);
+    expect(f.incident().status).toBe('resolved');
+    expect(report).toHaveBeenCalled();
+    expect(f.find('drill.finished')).toBeUndefined();
+  } finally {
+    report.mockRestore();
+  }
 });

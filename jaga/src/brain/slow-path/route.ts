@@ -8,7 +8,7 @@ export function watchInvestigations(
 ) {
   function route(incident: Incident) {
     if (incident.env === 'prod' && incident.status === 'investigating' && incident.signature) {
-      void paths.slowPath(incident);
+      void paths.route(incident);
     }
   }
 
@@ -16,7 +16,9 @@ export function watchInvestigations(
     if (type === 'state.reset') return paths.reset();
     const id = payload.incident_id;
     if (typeof id !== 'string') return;
-    if (type === 'verify.passed') return paths.verified(id, payload.action, payload.action_params);
+    if (type === 'verify.passed' || type === 'verify.failed') {
+      return paths.verification(id, payload.action, payload.action_params, type === 'verify.passed');
+    }
     if (type !== 'incident.resolved' && type !== 'incident.escalated'
       && !(type === 'incident.step' && payload.status === 'investigating')) return;
     const incident = state.getIncident(id);
