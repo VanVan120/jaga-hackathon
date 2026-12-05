@@ -67,6 +67,10 @@ function incident(id: string, opened_at: string, human_needed: boolean): Inciden
   };
 }
 
+function tabMarkup(markup: string, tab: 'trust' | 'learning' | 'audit' | 'reports'): string {
+  return markup.match(new RegExp(`id="panel-${tab}"[^>]*>(.*?)</section>`, 's'))?.[1] ?? '';
+}
+
 it('places the tab bar after all three panes and selects Timeline first', () => {
   const markup = start().markup();
   const tabs = markup.match(/role="tablist"[^>]*>(.*?)<\/[^>]+>\s*<[^>]*role="tabpanel"/s)?.[1] ?? '';
@@ -133,6 +137,26 @@ it('shows runbook counts and promotion history and keeps Run drill usable after 
   expect(page.markup()).toMatch(/<button(?![^>]*disabled)[^>]*>Run drill<\/button>/);
 });
 
+it('ignores sample runbook creation and trust changes in the Trust ladder', async () => {
+  const realRunbook = { ...runbook, id: 'real-runbook', title: 'Restore a real shop setting' };
+  const page = start({ ...emptyState, runbooks: [realRunbook] });
+  await vi.waitFor(() => expect(tabMarkup(page.markup(), 'trust')).toContain(realRunbook.title));
+
+  page.send('runbook.created', {
+    runbook_id: 'sample-runbook', title: 'Restore the last working settings', level: 'shadow', sample: true,
+  }, first);
+  page.send('ladder.changed', { runbook_id: 'sample-runbook', from: 'shadow', to: 'ask', sample: true }, second);
+  page.send('ladder.changed', { runbook_id: realRunbook.id, from: 'ask', to: 'auto', sample: true }, third);
+
+  const trust = tabMarkup(page.markup(), 'trust');
+  expect(trust).not.toContain('Restore the last working settings');
+  expect(trust).not.toContain('Promoted from');
+  expect(trust).toContain('L2 Ask permission');
+
+  page.send('ladder.changed', { runbook_id: realRunbook.id, from: 'ask', to: 'auto', sample: false }, fourth);
+  expect(tabMarkup(page.markup(), 'trust')).toContain('Promoted from L2 Ask permission to L1 Automatic');
+});
+
 it('charts snapshot and live repair times with the fixed-alone share and labels', async () => {
   const supervised = { ...incident('first', first, false), steps: [{ t: second, status: 'awaiting_approval' }] };
   const page = start({ ...emptyState, incidents: [supervised] });
@@ -149,6 +173,30 @@ it('charts snapshot and live repair times with the fixed-alone share and labels'
   expect(learning).toMatch(/Incident second[^]*width:25%[^]*12 s[^]*fixed alone/);
   expect(learning).not.toContain('Incident third');
   expect(markup).toContain('<h3>Incident third</h3>');
+});
+
+it('keeps sample incidents in the timeline and out of Learning and real audit activity', async () => {
+  const realIncident = { ...incident('real-incident', first, false), status: 'open' as const, time_to_repair_s: null };
+  const page = start({ ...emptyState, incidents: [realIncident], audit: [{ t: first, type: 'proposal', action: 'restore_config' }] });
+  await vi.waitFor(() => expect(page.markup()).toContain('<h3>Incident real-incident</h3>'));
+  const audit = tabMarkup(page.markup(), 'audit');
+
+  page.send('incident.opened', { incident_id: 'sample-incident', env: 'prod', human_needed: true, sample: true }, second);
+  expect(page.markup()).toContain('<h3>Incident sample-incident</h3>');
+  page.send('incident.resolved', { incident_id: 'sample-incident', time_to_repair_s: 12, sample: true }, third);
+  page.send('incident.resolved', { incident_id: realIncident.id, time_to_repair_s: 24, sample: true }, third);
+  page.send('state.reset', { sample: true }, third);
+
+  const learning = tabMarkup(page.markup(), 'learning');
+  expect(learning).toContain('No completed repairs yet');
+  expect(learning).toMatch(/>—<[^>]+>[^]*of incidents fixed alone/);
+  expect(tabMarkup(page.markup(), 'audit')).toBe(audit);
+
+  page.send('incident.resolved', { incident_id: realIncident.id, time_to_repair_s: 6 }, fourth);
+  const repaired = tabMarkup(page.markup(), 'learning');
+  expect(repaired).toMatch(/>100%<[^>]+>[^]*of incidents fixed alone/);
+  expect(repaired).toMatch(/Incident real-incident[^]*6 s[^]*fixed alone/);
+  expect(repaired).not.toContain('sample-incident');
 });
 
 it('shows the latest audit entries first in everyday language', async () => {
@@ -184,14 +232,19 @@ it('shows reports from the existing event, changes languages locally, and clears
   expect(page.markup()).not.toContain(report.zh);
 });
 
-it('keeps No reports yet on a metadata-only sample and shows reports only once text arrives', () => {
+it('ignores sample reports with or without text and displays real reports with text', () => {
   const page = start();
-  const report = { incident_id: 'sample-incident', report_id: 'sample-report', sample: true };
-  page.send('report.ready', report, first);
+  const report = { incident_id: 'report-incident', report_id: 'first-report' };
+  page.send('report.ready', { ...report, sample: true }, first);
+  page.send('report.ready', { ...report, sample: true, en: 'Sample report text' }, second);
   expect(page.markup()).toContain('No reports yet');
-  expect(page.markup()).not.toContain('Incident sample-incident');
+  expect(page.markup()).not.toContain('Sample report text');
 
-  page.send('report.ready', { ...report, en: 'The shop is working again.' }, second);
+  page.send('report.ready', report, third);
+  expect(page.markup()).toContain('No reports yet');
+  expect(page.markup()).not.toContain('Incident report-incident');
+
+  page.send('report.ready', { ...report, en: 'The shop is working again.' }, fourth);
   expect(page.markup()).toContain('The shop is working again.');
   expect(page.markup()).not.toContain('No reports yet');
   page.session.selectReportLanguage('zh');

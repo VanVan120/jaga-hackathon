@@ -36,6 +36,7 @@ export interface DashboardModel {
   connection: LiveFeed['connection'];
   journeys: Record<JourneyName, JourneyCheck[]>;
   incidents: TimelineIncident[];
+  sampleIncidents: TimelineIncident[];
   details: DashboardDetails;
   drillRequests: Partial<Record<string, DrillStatus>>;
   reportLanguage: OwnerLanguage;
@@ -91,6 +92,7 @@ export function emptyModel(): DashboardModel {
     connection: 'connecting',
     journeys: { menu: [], cart: [], checkout: [] },
     incidents: [],
+    sampleIncidents: [],
     details: emptyDetails(),
     drillRequests: {},
     reportLanguage: 'en',
@@ -172,11 +174,8 @@ function fromSnapshot(value: unknown): DashboardModel {
   return model;
 }
 
-function withIncident(model: DashboardModel, updated: TimelineIncident): DashboardModel {
-  return {
-    ...model,
-    incidents: [...model.incidents.filter(({ id }) => id !== updated.id), updated],
-  };
+function withIncident(incidents: TimelineIncident[], updated: TimelineIncident): TimelineIncident[] {
+  return [...incidents.filter(({ id }) => id !== updated.id), updated];
 }
 
 function mergeLine(lines: TimelineLine[], next: TimelineLine): TimelineLine[] {
@@ -204,10 +203,11 @@ function resetDashboard(model: DashboardModel): DashboardModel {
 
 function applyEvent(model: DashboardModel, event: LiveEvent): DashboardModel {
   const { payload, t, type } = event;
+  const sample = payload.sample === true;
   if (type === 'state.reset') {
-    return payload.sample === true ? model : resetDashboard(model);
+    return sample ? model : resetDashboard(model);
   }
-  if (payload.sample === true) model = { ...model, sample: true };
+  if (sample && !model.sample) model = { ...model, sample: true };
   const details = applyDetailsEvent(model.details, event);
   if (details !== model.details) model = { ...model, details };
   if (payload.env === 'staging') return model;
@@ -222,17 +222,24 @@ function applyEvent(model: DashboardModel, event: LiveEvent): DashboardModel {
     const checks = [...previous, { t, ok: payload.ok }].sort(byTime);
     return { ...model, journeys: { ...model.journeys, [journey]: checks.slice(-retainedChecks) } };
   }
+
+  const collection = sample ? 'sampleIncidents' : 'incidents';
+  const incidents = applyIncidentEvent(model[collection], event);
+  return incidents === model[collection] ? model : { ...model, [collection]: incidents };
+}
+
+function applyIncidentEvent(incidents: TimelineIncident[], { payload, t, type }: LiveEvent): TimelineIncident[] {
   const incident = record(payload.incident);
   const id = textField(payload.incident_id) ?? textField(incident?.id) ?? textField(payload.id);
-  if (!id || !timestamp(t) || incident?.env === 'staging') return model;
+  if (!id || !timestamp(t) || incident?.env === 'staging') return incidents;
   const eventTime = Date.parse(t);
-  const existing = model.incidents.find((item) => item.id === id);
+  const existing = incidents.find((item) => item.id === id);
   const reportedHumanNeeded = incident?.human_needed ?? payload.human_needed;
   const humanNeeded = typeof reportedHumanNeeded === 'boolean' ? reportedHumanNeeded : undefined;
   const repairSeconds = nonnegativeNumber(incident?.time_to_repair_s ?? payload.time_to_repair_s);
   if (type === 'incident.opened') {
-    if (existing && (payload.sample !== true || existing.opened_at === t)) return model;
-    return withIncident(model, {
+    if (existing && (payload.sample !== true || existing.opened_at === t)) return incidents;
+    return withIncident(incidents, {
       id,
       opened_at: t,
       status: 'open',
@@ -246,17 +253,17 @@ function applyEvent(model: DashboardModel, event: LiveEvent): DashboardModel {
   const payloadStatus = isStatus(payload.status) ? payload.status : undefined;
   const stepStatus = type === 'incident.step' ? payloadStatus : undefined;
   const fallback = stepStatus ? incidentStatusLabels[stepStatus] : stepLabels[type];
-  if (!existing || !fallback) return model;
+  if (!existing || !fallback) return incidents;
 
   const older = eventTime < existing.statusAt;
   const terminalEvent = type === 'incident.resolved' || type === 'incident.escalated';
-  if (!incidentIsActive(existing) && eventStatus !== existing.status && (terminalEvent || !older)) return model;
+  if (!incidentIsActive(existing) && eventStatus !== existing.status && (terminalEvent || !older)) return incidents;
   const reportedStatus = payloadStatus ?? eventStatus;
   const currentStatus = older ? undefined : reportedStatus;
   const newHumanNeeded = type === 'approval.decided' ? true : older ? undefined : humanNeeded;
   const newRepairSeconds = type === 'incident.resolved' && !older ? repairSeconds : undefined;
   const detail = textField(payload.detail) ?? textField(payload.reason);
-  return withIncident(model, {
+  return withIncident(incidents, {
     ...existing,
     status: currentStatus ?? existing.status,
     statusAt: currentStatus ? eventTime : existing.statusAt,
