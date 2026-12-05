@@ -1,0 +1,30 @@
+/* The dashboard's own "Reset the demo?" dialog, in place of the browser's confirm box. */
+.reset-confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: color-mix(in srgb, var(--black) 55%, transparent);
+  backdrop-filter: blur(4px);
+  animation: reset-fade 0.2s ease-out;
+}
+.reset-confirm-card {
+  width: min(28rem, 100%);
+  padding: 1.5rem 1.75rem;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  box-shadow: 0 30px 80px color-mix(in srgb, var(--black) 45%, transparent);
+  animation: reset-pop 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.reset-confirm-card h2 { font-size: 1.5rem; line-height: 1.2; }
+.reset-confirm-card p { margin-top: 0.5rem; color: var(--muted); font-size: 1.0625rem; }
+.reset-confirm-actions { display: flex; justify-content: flex-end; gap: 0.625rem; margin-top: 1.25rem; }
+.reset-confirm-yes { color: var(--white); background: var(--failing); border-color: var(--failing); }
+
+@keyframes reset-fade { from { opacity: 0; } }
+@keyframes reset-pop { from { opacity: 0; transform: translateY(12px) scale(0.96); } }
+@media (prefers-reduced-motion: reduce) { .reset-confirm, .reset-confirm-card { animation: none; } }
