@@ -1,0 +1,10 @@
+{
+  "name": "world",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "dev": "node --disable-warning=ExperimentalWarning --experimental-strip-types src/index.ts"
+  }
+}
