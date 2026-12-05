@@ -86,7 +86,7 @@ function shopTransport() {
 }
 
 function startRuntime(transport: typeof fetch) {
-  const runtime = createJagaRuntime(opsDirectory, transport);
+  const runtime = createJagaRuntime(opsDirectory, transport, { command: false });
   stopWatching.push(runtime.startWatching());
   return runtime;
 }
@@ -236,7 +236,7 @@ it('restores incidents and runbooks from state/ after a fresh runtime starts', a
   stopWatching.pop()!();
 
   expect(existsSync(join(opsDirectory, 'state'))).toBe(true);
-  const restarted = createJagaRuntime(opsDirectory, shop.transport);
+  const restarted = createJagaRuntime(opsDirectory, shop.transport, { command: false });
   expect(await snapshot(restarted)).toEqual(saved);
   stopWatching.push(restarted.startWatching());
   await vi.advanceTimersByTimeAsync(6_000);
@@ -245,7 +245,7 @@ it('restores incidents and runbooks from state/ after a fresh runtime starts', a
 
 it('streams actual journey and incident events, replacing those samples only', async () => {
   const shop = shopTransport();
-  const runtime = createJagaRuntime(opsDirectory, shop.transport);
+  const runtime = createJagaRuntime(opsDirectory, shop.transport, { command: false });
   const response = await runtime.respond('GET', JAGA_PATHS.stream);
   expect(response.headers.get('content-type')).toContain('text/event-stream');
   const reader = response.body!.getReader();

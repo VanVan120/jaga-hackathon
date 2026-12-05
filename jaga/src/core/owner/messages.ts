@@ -39,7 +39,8 @@ export function formatOwnerMessage(key: Key, fields: Record<string, Field> = {})
   function render(language: OwnerLanguage) {
     return OWNER_COPY[key][language].replace(/\{(\w+)\}/g, (_, name: string) => {
       const field = fields[name];
-      return typeof field === 'number' ? String(field) : field[language];
+      if (typeof field !== 'number') return field[language];
+      return String(name === 'seconds' ? Math.max(1, Math.round(field)) : field);
     });
   }
   return { en: render('en'), ms: render('ms'), zh: render('zh') };

@@ -7,6 +7,7 @@ import {
   HOST, JAGA_PATHS, PLATFORM_PATHS, PORTS, SHOP_PATHS, platformPath,
   type Environment, type LiveEvent, type PlatformChange,
 } from '../../../../shared/src/contracts.ts';
+import { requestApproval } from '../../brain/slow-path/approval.ts';
 import { createJagaServer } from '../api/server.ts';
 import { createJagaRuntime } from '../api/runtime.ts';
 import { attachEvidenceCollector } from '../evidence/index.ts';
@@ -80,7 +81,7 @@ function fixture(wrap?: (transport: typeof fetch) => typeof fetch) {
         throw new Error(`Unexpected request ${url.pathname}`);
     }
   };
-  const runtime = createJagaRuntime(opsDirectory, wrap?.(transport) ?? transport);
+  const runtime = createJagaRuntime(opsDirectory, wrap?.(transport) ?? transport, { command: false });
   const events: LiveEvent[] = [];
   cleanup.push(runtime.subscribe((event) => events.push(event)), runtime.startWatching());
   return { runtime, events, writes, version, checkoutDown, checkoutBlocked, history, transport };
@@ -170,12 +171,13 @@ it('keeps 5-second staging checks with a 20-second verification timeout', async 
   expect(f.runtime.state.getIncident(incident.id)).toMatchObject({ status: 'resolved', time_to_repair_s: 21 });
 });
 
-it('collects M1 evidence, proposes the previous version and writes once after concurrent approvals', async () => {
+it('collects evidence, proposes an explicit previous version and writes once after concurrent approvals', async () => {
   const f = fixture();
   f.checkoutDown.staging = false;
   cleanup.push(attachEvidenceCollector(f.runtime, opsDirectory, f.transport));
   await vi.advanceTimersByTimeAsync(6_000);
 
+  await f.runtime.guard.propose(f.runtime.state.snapshot().incidents[0], 'restore_config', { version: 6 });
   const [incident] = f.runtime.state.snapshot().incidents;
   expect(incident).toMatchObject({ status: 'awaiting_approval', attempts: 0, signature: { change_correlation: 'config' } });
   expect(readFileSync(join(opsDirectory, 'incidents', incident.id, 'evidence', 'changes.json'), 'utf8')).toContain('"version": 8');
@@ -231,7 +233,7 @@ it.each([
   { current: 8, config: true, status: 'escalated' },
   { current: 8, config: false, status: 'investigating' },
   { current: 1, config: true, status: 'investigating' },
-])('does not propose an M1 restore without a recorded predecessor: $current, config $config', async ({
+])('does not approve a restore without a recorded predecessor: $current, config $config', async ({
   current, config, status,
 }) => {
   const f = fixture();
@@ -244,6 +246,18 @@ it.each([
 
   await vi.advanceTimersByTimeAsync(6_000);
 
+  const [investigating] = f.runtime.state.snapshot().incidents;
+  if (config && current > 1) {
+    await requestApproval(f.runtime.state, f.runtime.guard, investigating, {
+      action: 'restore_config', action_params: { version: current - 1 },
+    });
+  } else {
+    await f.runtime.guard.proposePreviousConfig(investigating, (version, history) => {
+      const change = history.findLast(entry => entry.type === 'config' && entry.detail.version === version);
+      const previous = change?.detail.previous_version;
+      if (typeof previous === 'number' && previous > 0 && previous < version) return previous;
+    });
+  }
   const [incident] = f.runtime.state.snapshot().incidents;
   expect(f.events.filter(({ type }) => type === 'approval.requested')).toEqual([]);
   expect(incident.status).toBe(status);
@@ -253,7 +267,7 @@ it.each([
   expect(f.writes).toEqual([]);
 });
 
-it.each(['disk', 'payment'] as const)('records an M1 proposal and refuses an approved write when %s evidence conflicts', async (conflict) => {
+it.each(['disk', 'payment'] as const)('records an explicit restore proposal and refuses an approved write when %s evidence conflicts', async (conflict) => {
   const f = fixture();
   f.checkoutDown.staging = false;
   const transport: typeof fetch = (input, options) => {
@@ -269,6 +283,7 @@ it.each(['disk', 'payment'] as const)('records an M1 proposal and refuses an app
   cleanup.push(attachEvidenceCollector(f.runtime, opsDirectory, transport));
   await vi.advanceTimersByTimeAsync(6_000);
 
+  await f.runtime.guard.propose(f.runtime.state.snapshot().incidents[0], 'restore_config', { version: 6 });
   const [incident] = f.runtime.state.snapshot().incidents;
   expect(incident.status).toBe('awaiting_approval');
   const proposal = f.events.find(({ type }) => type === 'approval.requested');
@@ -287,7 +302,7 @@ it.each(['disk', 'payment'] as const)('records an M1 proposal and refuses an app
 it.each([
   { platformStatus: 503, apiStatus: 502 },
   { platformStatus: 204, apiStatus: 200 },
-])('handles a pending M1 history read during reset with platform status $platformStatus', async ({ platformStatus, apiStatus }) => {
+])('handles a pending restore precheck during reset with platform status $platformStatus', async ({ platformStatus, apiStatus }) => {
   const historyRead = Promise.withResolvers<void>();
   const finishHistory = Promise.withResolvers<void>();
   const platformReset = Promise.withResolvers<Response>();
@@ -303,6 +318,7 @@ it.each([
   f.checkoutDown.staging = false;
   cleanup.push(attachEvidenceCollector(f.runtime, opsDirectory, f.transport));
   await vi.advanceTimersByTimeAsync(6_000);
+  const proposal = f.runtime.guard.propose(f.runtime.state.snapshot().incidents[0], 'restore_config', { version: 6 });
   await historyRead.promise;
 
   const [incident] = f.runtime.state.snapshot().incidents;
@@ -315,6 +331,7 @@ it.each([
 
   platformReset.resolve(new Response(null, { status: platformStatus }));
   expect((await reset).status).toBe(apiStatus);
+  await proposal;
   await vi.advanceTimersByTimeAsync(0);
 
   const approvals = f.events.filter(({ type }) => type === 'approval.requested');
@@ -352,7 +369,7 @@ it('undoes an applied restore if writing its audit entry fails', async () => {
   expect(f.runtime.state.getIncident(incident.id)).toMatchObject({ status: 'escalated', attempts: 1 });
 });
 
-it('escalates when B2 gathered evidence but the M1 history read is unavailable', async () => {
+it('escalates when B2 gathered evidence but the proposed settings change cannot be checked', async () => {
   const f = fixture((transport) => (input, options) => {
     if (new URL(String(input)).pathname === platformPath('changes', 'prod')) {
       return Promise.resolve(new Response(null, { status: 503 }));
@@ -363,6 +380,9 @@ it('escalates when B2 gathered evidence but the M1 history read is unavailable',
   cleanup.push(attachEvidenceCollector(f.runtime, opsDirectory, f.transport));
   await vi.advanceTimersByTimeAsync(6_000);
 
+  await requestApproval(f.runtime.state, f.runtime.guard, f.runtime.state.snapshot().incidents[0], {
+    action: 'restore_config', action_params: { version: 6 },
+  });
   const [incident] = f.runtime.state.snapshot().incidents;
   expect(readFileSync(join(opsDirectory, 'incidents', incident.id, 'evidence', 'changes.json'), 'utf8'))
     .toContain('"previous_version": 6');
