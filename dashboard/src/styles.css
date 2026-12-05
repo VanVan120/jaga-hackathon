@@ -71,14 +71,14 @@ body, h1, h2, h3, p, dl, dd, figure { margin: 0; }
 .summary .shop-status[data-status='failing'] { color: var(--failing); }
 
 .theme-toggle {
-  border: 0;
+  border: 1px solid currentColor;
   border-radius: 0.375rem;
-  background: var(--accent);
-  color: var(--white);
+  background: transparent;
+  color: var(--text);
   font: inherit;
-  font-size: 1.1875rem;
-  font-weight: 750;
-  padding: 0.55rem 0.75rem;
+  font-size: 0.9375rem;
+  font-weight: 650;
+  padding: 0.3rem 0.55rem;
   cursor: pointer;
 }
 
@@ -109,6 +109,14 @@ body, h1, h2, h3, p, dl, dd, figure { margin: 0; }
 }
 
 .break-drawer { position: relative; }
+.break-drawer > summary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--white);
+  font-size: 1.1875rem;
+  font-weight: 750;
+}
+
 .break-options {
   position: absolute;
   z-index: 1;
