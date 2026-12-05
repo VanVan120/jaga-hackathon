@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { JOURNEY_NAMES } from '../../shared/src/contracts.ts';
 import { fixedAloneShare, incidentIsActive, incidentStatusLabels, type DashboardModel, type DashboardSession, type TimelineIncident } from './dashboard-state.ts';
-import { DashboardTabs, type DashboardTab } from './dashboard-tabs.tsx';
+import { DashboardTabPanels, DashboardTabs, type DashboardTab } from './dashboard-tabs.tsx';
 import { DemoControls } from './demo-controls.tsx';
 import { OwnerPhone } from './owner-phone.tsx';
 import type { Theme } from './theme.ts';
@@ -27,6 +27,11 @@ function shopStatus(model: DashboardModel, incident: TimelineIncident | undefine
   return ['waiting', 'Waiting for shop checks'];
 }
 
+function closeThemeMenu(menu: HTMLDetailsElement) {
+  menu.open = false;
+  menu.querySelector('summary')?.focus();
+}
+
 function Header({ model, incident, theme, onThemeChange, commands }: ViewProps & { incident?: TimelineIncident }) {
   const [state, label] = shopStatus(model, incident);
   const nextTheme = theme === 'light' ? 'dark' : 'light';
@@ -36,20 +41,28 @@ function Header({ model, incident, theme, onThemeChange, commands }: ViewProps &
       <div className="header-content">
         <div className="brand">
           <img width="64" height="64" src={`/brand/baiki-mark-${theme}.png`} alt="" />
-          <div>
-            <h1>Baiki</h1>
-            <p>Detect. Repair. Restore.</p>
-          </div>
+          <h1>Baiki</h1>
         </div>
         <dl className="summary">
           <div><dt>Shop status</dt><dd className="shop-status" data-status={state}>{label}</dd></div>
           <div><dt>Fixed alone</dt><dd>{fixedAloneShare(model)}</dd></div>
-          <div><dt>Runbooks</dt><dd>{model.details.runbooks.length}</dd></div>
+          <div><dt>Learned fixes</dt><dd>{model.details.runbooks.length}</dd></div>
         </dl>
-        <button className="theme-toggle" type="button" onClick={() => onThemeChange(nextTheme)}>
-          {`Switch to ${nextTheme} mode`}
-        </button>
-        <DemoControls key={model.resetVersion} model={model} commands={commands} />
+        <div className="header-actions">
+          <DemoControls key={model.resetVersion} model={model} commands={commands} />
+          <details className="theme-menu" onKeyDown={({ key, currentTarget }) => {
+            if (key === 'Escape' && currentTarget.open) closeThemeMenu(currentTarget);
+          }}>
+            <summary aria-label="Theme options">⋯</summary>
+            <div className="theme-options">
+              <button type="button" onClick={({ currentTarget }) => {
+                onThemeChange(nextTheme);
+                const menu = currentTarget.closest('details');
+                if (menu) closeThemeMenu(menu);
+              }}>{`Switch to ${nextTheme} mode`}</button>
+            </div>
+          </details>
+        </div>
       </div>
     </header>
   );
@@ -102,7 +115,7 @@ function ShopPane({ model }: { model: DashboardModel }) {
   return (
     <section className="pane" aria-labelledby="shop-title">
       <h2 className="pane-title" id="shop-title">The shop</h2>
-      <h3>Journey success</h3>
+      <h3>Customer checks</h3>
       <dl className="journeys">
         {JOURNEY_NAMES.map((name) => {
           const checks = model.journeys[name].slice(-30);
@@ -124,7 +137,24 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 });
 
+function animateTimelineLine(row: HTMLLIElement) {
+  if (row.dataset.live !== 'true' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+  const listeners = new AbortController();
+  function finish() {
+    row.classList.remove('timeline-line-entering');
+    listeners.abort();
+  }
+
+  row.addEventListener('animationend', finish, { signal: listeners.signal });
+  row.addEventListener('animationcancel', finish, { signal: listeners.signal });
+  row.classList.add('timeline-line-entering');
+}
+
 function IncidentPane({ incident, selected }: { incident?: TimelineIncident; selected: boolean }) {
+  const displayedLines = useRef(new Set<string>());
+  const occurrences = new Map<string, number>();
+
   return (
     <section className="pane incident-pane" id="panel-timeline" role={selected ? 'tabpanel' : undefined}
       aria-labelledby={selected ? 'tab-timeline' : 'incident-title'} tabIndex={selected ? 0 : undefined}>
@@ -136,15 +166,25 @@ function IncidentPane({ incident, selected }: { incident?: TimelineIncident; sel
             <p>{incidentStatusLabels[incident.status]}</p>
           </div>
           <ol className="timeline" aria-live="polite" aria-relevant="additions">
-            {incident.lines.map(({ t, text }, index) => (
-              <li className="timeline-line" key={`${incident.id}-${t}-${index}`}>
-                <time dateTime={t}>{timeFormatter.format(new Date(t))}</time>
-                <span>{text}</span>
-              </li>
-            ))}
+            {incident.lines.map(({ t, text, status, live }) => {
+              const identity = JSON.stringify([incident.id, t, text, status]);
+              const occurrence = (occurrences.get(identity) ?? 0) + 1;
+              occurrences.set(identity, occurrence);
+              const key = `${identity}-${occurrence}`;
+              return (
+                <li className="timeline-line" key={key} data-live={live || undefined} ref={(row) => {
+                  if (!row || displayedLines.current.has(key)) return;
+                  displayedLines.current.add(key);
+                  animateTimelineLine(row);
+                }}>
+                  <time dateTime={t}>{timeFormatter.format(new Date(t))}</time>
+                  <span>{text}</span>
+                </li>
+              );
+            })}
           </ol>
         </>
-      ) : <p className="empty">No incident detected</p>}
+      ) : <p className="empty">Waiting for the first incident. Press a break button.</p>}
     </section>
   );
 }
@@ -171,12 +211,15 @@ function DashboardBody({ model, commands, incident }: Pick<ViewProps, 'model' | 
   return (
     <main>
       {model.sample && <p className="sample-notice">Showing sample events</p>}
+      <DashboardTabs active={active} select={select} />
       <div className="panes">
         <ShopPane model={model} />
-        <IncidentPane incident={incident} selected={active === 'timeline'} />
+        <div className="dashboard-view">
+          <DashboardTabPanels model={model} commands={commands} active={active} />
+          <IncidentPane incident={incident} selected={active === 'timeline'} />
+        </div>
         <OwnerPhone model={model} commands={commands} />
       </div>
-      <DashboardTabs model={model} commands={commands} active={active} select={select} />
     </main>
   );
 }

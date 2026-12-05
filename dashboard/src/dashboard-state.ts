@@ -18,6 +18,7 @@ interface TimelineLine {
   text: string;
   status?: IncidentStatus;
   statusOnly?: boolean;
+  live?: boolean;
 }
 
 export interface TimelineIncident {
@@ -185,7 +186,7 @@ function mergeLine(lines: TimelineLine[], next: TimelineLine): TimelineLine[] {
   if (next.status) {
     if (next.statusOnly && lines.some(sameStep)) return lines;
     const placeholder = lines.findIndex((line) => sameStep(line) && line.statusOnly);
-    if (placeholder !== -1) return lines.map((line, index) => index === placeholder ? next : line);
+    if (placeholder !== -1) return lines.map((line, index) => index === placeholder ? { ...next, live: false } : line);
   }
   return [...lines, next].sort(byTime);
 }
@@ -245,7 +246,7 @@ function applyIncidentEvent(incidents: TimelineIncident[], { payload, t, type }:
       status: 'open',
       statusAt: eventTime,
       human_needed: humanNeeded,
-      lines: [{ t, text: 'Incident detected' }],
+      lines: [{ t, text: 'Incident detected', live: true }],
     });
   }
 
@@ -270,7 +271,7 @@ function applyIncidentEvent(incidents: TimelineIncident[], { payload, t, type }:
     human_needed: newHumanNeeded ?? existing.human_needed,
     time_to_repair_s: newRepairSeconds ?? existing.time_to_repair_s,
     lines: mergeLine(existing.lines, {
-      t, text: detail ?? fallback, status: stepStatus, statusOnly: Boolean(stepStatus && !detail),
+      t, text: detail ?? fallback, status: stepStatus, statusOnly: Boolean(stepStatus && !detail), live: true,
     }),
   });
 }
