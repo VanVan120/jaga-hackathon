@@ -92,8 +92,7 @@ function applyRunbookEvent(runbooks: RunbookCard[], { type, payload, t }: LiveEv
     : runbookFields(id, advance ? fields : {}, previous);
 
   if (type === 'ladder.changed' && from && to) {
-    const duplicate = history.some((change) => change.from === from && change.to === to
-      && (change.t === t || payload.sample === true));
+    const duplicate = history.some((change) => change.from === from && change.to === to && change.t === t);
     if (duplicate) return runbooks;
     if (advance) runbook.level = to;
     runbook.history = [...history, { t, from, to }]
@@ -123,6 +122,7 @@ function addReport(reports: IncidentReport[], { payload, t }: LiveEvent): Incide
 
 export function applyDetailsEvent(details: DashboardDetails, event: LiveEvent): DashboardDetails {
   const { type, payload } = event;
+  if (payload.sample === true) return details;
   if (type === 'runbook.created' || type === 'ladder.changed' || type === 'drill.finished') {
     const runbooks = applyRunbookEvent(details.runbooks, event);
     return runbooks === details.runbooks ? details : { ...details, runbooks };
