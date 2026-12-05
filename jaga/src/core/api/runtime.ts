@@ -4,6 +4,7 @@ import { HOST, PLATFORM_PATHS, PORTS } from '../../../../shared/src/contracts.ts
 import { attachM1Approval } from '../approvals/m1.ts';
 import { createAuditLog } from '../audit/index.ts';
 import { createGuard } from '../guard/index.ts';
+import { attachOwner } from '../owner/index.ts';
 import { createStateStore } from '../incidents/state.ts';
 import { createWatcher } from '../watcher/index.ts';
 import { createEvents } from './events.ts';
@@ -63,6 +64,7 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
   const state = createStateStore(opsDirectory, events.publish, () => resetInProgress ? [] : audit.tail());
   const watcher = createWatcher(state, transport);
   const guard = createGuard(state, events, audit, transport, () => resetting);
+  const owner = attachOwner(opsDirectory, state, events, guard, transport);
   attachM1Approval(state, events, guard);
 
   async function performReset() {
@@ -137,6 +139,9 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
     guard,
     subscribe: events.subscribe,
     startWatching: watcher.start,
-    respond: createResponder({ state, stream: events.stream, reset, decideApproval: guard.decide }),
+    respond: createResponder({
+      state: { snapshot: owner.snapshot, getIncident: state.getIncident }, stream: events.stream,
+      reset, decideApproval: guard.decide, undo: owner.undo, updateSettings: owner.updateSettings,
+    }),
   };
 }

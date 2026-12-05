@@ -1,5 +1,5 @@
 import {
-  SECRET_KEY_PARTS, SECRET_MASK, SHOP_SETTINGS, type PlatformChange, type PlatformConfig,
+  SECRET_KEY_PARTS, SECRET_MASK, type PlatformChange, type PlatformConfig,
 } from '../../../../shared/src/contracts.ts';
 
 const assignments = new RegExp(
@@ -24,6 +24,7 @@ export function evidenceRedactor(config: PlatformConfig, changes: PlatformChange
 
   function isSecretEntry(object: Record<string, unknown>, name: string) {
     const setting = describedSetting(object);
+    if (setting !== undefined && name === 'key') return false;
     if (isSecretKey(name)) return true;
     if (name === 'version' && Number.isInteger(object[name])) return false;
     return setting !== undefined && isSecretKey(setting);
@@ -40,7 +41,7 @@ export function evidenceRedactor(config: PlatformConfig, changes: PlatformChange
       const object = input as Record<string, unknown>;
       for (const [key, value] of Object.entries(object)) {
         const setting = key === 'key' ? describedSetting(object) : undefined;
-        if (setting && (Object.hasOwn(config.values, setting) || SHOP_SETTINGS.some((name) => name === setting))) continue;
+        if (setting !== undefined) continue;
         collect(value, sensitive || isSecretEntry(object, key));
       }
     } else if (typeof input === 'number' && sensitive) {
@@ -74,9 +75,10 @@ export function evidenceRedactor(config: PlatformConfig, changes: PlatformChange
     if (Array.isArray(input)) return input.map(value);
     if (!input || typeof input !== 'object') return input;
     const object = input as Record<string, unknown>;
-    return Object.fromEntries(Object.entries(object).map(([key, entry]) => [
-      text(key), isSecretEntry(object, key) ? SECRET_MASK : value(entry),
-    ]));
+    return Object.fromEntries(Object.entries(object).map(([key, entry]) => {
+      if (key === 'key' && describedSetting(object) !== undefined) return [key, entry];
+      return [text(key), isSecretEntry(object, key) ? SECRET_MASK : value(entry)];
+    }));
   }
 
   return { text, value };

@@ -3,7 +3,7 @@ import { sampleEventStream } from '../../sample-events.ts';
 
 const realEventTypes: ReadonlySet<EventType> = new Set([
   'journey.sample', 'incident.opened', 'incident.step', 'incident.resolved', 'incident.escalated', 'state.reset',
-  'approval.requested', 'approval.decided', 'action.started', 'action.finished', 'verify.passed', 'verify.failed',
+  'owner.message', 'approval.requested', 'approval.decided', 'action.started', 'action.finished', 'verify.passed', 'verify.failed',
 ]);
 
 export function createEvents() {
