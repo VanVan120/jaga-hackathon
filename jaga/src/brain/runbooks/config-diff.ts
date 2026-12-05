@@ -22,8 +22,10 @@ function publicValue(value: unknown): value is ConfigValue {
 
 export function readConfigChange(directory: string, change: PlatformChange | undefined): ConfigRequest | undefined {
   if (change?.type !== 'config') return;
-  const { version, previous_version } = change.detail;
-  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) return;
+  const { key, value, version, previous_version, previous_value } = change.detail;
+  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1 || !publicValue(value)) return;
+  if (publicSetting(key)) return { key, value };
+  if (key !== SECRET_MASK) return;
 
   try {
     const diff = readEvidenceFile(directory, 'config_diff.txt');
@@ -37,11 +39,13 @@ export function readConfigChange(directory: string, change: PlatformChange | und
     const matching = changes.filter((entry) => entry?.type === 'config' && entry.t === change.t
       && entry.actor === change.actor && entry.detail?.version === version && entry.detail.previous_version === previous_version);
     if (matching.length !== 1) return;
-    const { key, value, previous_value } = matching[0].detail;
-    if (!publicValue(value) || !Object.is(value, change.detail.value) || !Object.is(previous_value, change.detail.previous_value)) return;
+    const detail = matching[0].detail;
+    if (!Object.is(detail.value, value) || !Object.is(detail.previous_value, previous_value)) return;
 
-    if (publicSetting(key) && Object.hasOwn(snapshot.values, key) && Object.is(snapshot.values[key], value)) return { key, value };
-    if (key !== SECRET_MASK) return;
+    if (publicSetting(detail.key) && Object.hasOwn(snapshot.values, detail.key) && Object.is(snapshot.values[detail.key], value)) {
+      return { key: detail.key, value };
+    }
+    if (detail.key !== SECRET_MASK) return;
 
     // A masked change row can be linked only to a unique value in its exact post-change config version.
     const candidates = Object.keys(snapshot.values).filter((name) => Object.is(snapshot.values[name], value));

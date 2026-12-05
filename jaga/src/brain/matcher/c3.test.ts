@@ -270,6 +270,34 @@ it('refreshes the public config recipe after a verified fast-path repeat using c
 });
 
 it.each<PlatformConfig>([
+  { version: 8, values: { EXTRA_SETTING: 'debug' } },
+  { version: 9, values: { LOG_LEVEL: 'debug' } },
+])('takes the fast path with a visible config key when the diff cannot prove it (%j)', async (snapshot) => {
+  const { state, runbooks, matcher, propose, slowPath } = system();
+  const details = { key: 'LOG_LEVEL', value: 'debug', previous_value: 'info', version: 8, previous_version: 7 };
+  const repair = { action: 'restore_config', action_params: { version: 7 } } as const;
+  const first = start(state, config, details);
+  const runbook = runbooks.recordResolved(verifiedSlowIncident(state, first), answer, repair)!;
+  expect(runbook.recreate).toEqual({ config: { LOG_LEVEL: 'debug' } });
+
+  const repeat = start(state, config, details);
+  writeConfigDiff(repeat, snapshot);
+  await matcher.route(repeat);
+  expect(propose).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: repeat.id, path: 'fast' }), repair, runbook);
+  expect(slowPath).not.toHaveBeenCalled();
+});
+
+it('builds the recipe from visible change details without a config diff', () => {
+  const { state, runbooks } = system();
+  const incident = verifiedSlowIncident(state, start(state, config, {
+    key: 'LOG_LEVEL', value: 'debug', version: 8, previous_version: 7,
+  }));
+  rmSync(join(opsDirectory, 'incidents', incident.id, EVIDENCE_DIR, 'config_diff.txt'));
+  const runbook = runbooks.recordResolved(incident, answer, { action: 'restore_config', action_params: { version: 7 } });
+  expect(runbook?.recreate).toEqual({ config: { LOG_LEVEL: 'debug' } });
+});
+
+it.each<PlatformConfig>([
   { version: 8, values: { LOG_LEVEL: 'debug', EXTRA_SETTING: 'debug' } },
   { version: 9, values: { LOG_LEVEL: 'debug' } },
 ])('avoids a masked config identity when the diff cannot prove it (%j)', async (snapshot) => {
@@ -281,7 +309,7 @@ it.each<PlatformConfig>([
   });
   expect(runbook?.recreate).toEqual({ config: { LOG_LEVEL: 'debug' } });
 
-  const repeat = start(state, config, details);
+  const repeat = start(state, config, { ...details, key: SECRET_MASK });
   writeConfigDiff(repeat, snapshot);
   await matcher.route(repeat);
   expect(propose).not.toHaveBeenCalled();
@@ -290,6 +318,23 @@ it.each<PlatformConfig>([
     action: 'restore_config', action_params: { version: 7 },
   });
   expect(updated?.recreate).toEqual({});
+});
+
+it('uses the config diff when it proves which public setting a masked change describes', async () => {
+  const { state, runbooks, matcher, propose, slowPath } = system();
+  const details = { key: SECRET_MASK, value: 'debug', previous_value: 'info', version: 8, previous_version: 7 };
+  const snapshot = { version: 8, values: { LOG_LEVEL: 'debug', PAYMENT_SECRET: SECRET_MASK } };
+  const repair = { action: 'restore_config', action_params: { version: 7 } } as const;
+  const first = start(state, config, details);
+  writeConfigDiff(first, snapshot);
+  const runbook = runbooks.recordResolved(verifiedSlowIncident(state, first), answer, repair)!;
+  expect(runbook.recreate).toEqual({ config: { LOG_LEVEL: 'debug' } });
+
+  const repeat = start(state, config, details);
+  writeConfigDiff(repeat, snapshot);
+  await matcher.route(repeat);
+  expect(propose).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: repeat.id, path: 'fast' }), repair, runbook);
+  expect(slowPath).not.toHaveBeenCalled();
 });
 
 it('records disk and payment-mock recipes from the observed signature', () => {
@@ -313,4 +358,13 @@ it('never puts masked or secret configuration values into a staging recipe', () 
   expect(runbook?.recreate).toEqual({});
   expect(JSON.stringify(runbook)).not.toContain('private-mock-credential');
   expect(readFileSync(join(opsDirectory, 'runbooks_index.md'), 'utf8')).not.toContain('private-mock-credential');
+});
+
+it('excludes redacted values from recipes even when the public setting name is visible', () => {
+  const { state, runbooks } = system();
+  const incident = verifiedSlowIncident(state, start(state, config, {
+    key: 'LOG_LEVEL', value: `setting-${SECRET_MASK}`, version: 8, previous_version: 7,
+  }));
+  expect(runbooks.recordResolved(incident, answer, { action: 'restore_config', action_params: { version: 7 } })?.recreate)
+    .toEqual({});
 });
