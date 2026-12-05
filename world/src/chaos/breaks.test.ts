@@ -11,11 +11,13 @@ import {
 } from '../../../shared/src/contracts.ts';
 import { handleWorld } from '../http.ts';
 import { installPlatform, startPlatform } from '../platform/index.ts';
+import { deployLiveVariant, releases } from './bad-release.ts';
 import { installBreakPanel } from './index.ts';
 
 let directory: string;
 let runtime: string;
 let world: string;
+let worldPort: number;
 let server: Server | undefined;
 let platform: Awaited<ReturnType<typeof startPlatform>>;
 
@@ -29,7 +31,8 @@ beforeEach(async () => {
   await new Promise<void>((resolve, reject) => server!.once('error', reject).listen(0, HOST, resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('World did not bind a test port.');
-  world = `http://${HOST}:${address.port}`;
+  worldPort = address.port;
+  world = `http://${HOST}:${worldPort}`;
 });
 
 afterEach(async () => {
@@ -98,29 +101,19 @@ async function evidence(diff = '') {
   return { changes, logs };
 }
 
-const releases = [
-  { summary: 'Add promo codes', symptom: 'missing promo', random: 0.1 },
-  { summary: 'Refresh the menu', symptom: 'missing price', random: 0.5 },
-  { summary: 'Update the checkout review', symptom: 'slow checkout', random: 0.9 },
-] as const;
-
 it.each(releases)('deploys $summary normally, breaks the live journey within 5 seconds, and rolls back',
-  async ({ summary, symptom, random }) => {
+  async (release) => {
+    const { directory, summary } = release;
     const first = await order();
     const started = performance.now();
-    const pick = vi.spyOn(Math, 'random').mockReturnValue(random);
-    try {
-      await write(world + BREAK_PATHS.bad_release);
-    } finally {
-      pick.mockRestore();
-    }
+    await deployLiveVariant(worldPort, release);
 
     let slowResponse: Promise<number> | undefined;
-    if (symptom === 'missing price') {
+    if (directory === 'menu-refresh') {
       const menu = await fetch(shopUrl(SHOP_PATHS.menu));
       expect(menu.status).toBe(500);
       await menu.body?.cancel();
-    } else if (symptom === 'missing promo') {
+    } else if (directory === 'promo-validation') {
       const failed = await post(shopUrl(SHOP_PATHS.checkout), checkoutRequest(await cart('prod')));
       expect(failed.status).toBe(500);
       await failed.body?.cancel();
@@ -134,7 +127,7 @@ it.each(releases)('deploys $summary normally, breaks the live journey within 5 s
     }
     expect(performance.now() - started).toBeLessThan(5000);
 
-    if (symptom === 'missing promo') expect((await order('prod', 'SAMBAL10')).payment).toBe('card');
+    if (directory === 'promo-validation') expect((await order('prod', 'SAMBAL10')).payment).toBe('card');
     if (slowResponse) expect(await slowResponse).toBeGreaterThan(5000);
     expect((await order('staging')).payment).toBe('card');
     const current = await read<PlatformRelease[]>(platformUrl('releases'));
@@ -147,8 +140,8 @@ it.each(releases)('deploys $summary normally, breaks the live journey within 5 s
     expect(changes).toEqual([expect.objectContaining({ type: 'release', actor: 'developer',
       detail: { previous_release: 1, release: 2, summary, restarted: true },
     })]);
-    if (symptom === 'missing price') expect(logs).toContainEqual(expect.objectContaining({ route: SHOP_PATHS.menu, status: 500, err: expect.stringMatching(/price/) }));
-    if (symptom === 'missing promo') expect(logs).toContainEqual(expect.objectContaining({ route: SHOP_PATHS.checkout, status: 500, err: expect.stringMatching(/trim/) }));
+    if (directory === 'menu-refresh') expect(logs).toContainEqual(expect.objectContaining({ route: SHOP_PATHS.menu, status: 500, err: expect.stringMatching(/price/) }));
+    if (directory === 'promo-validation') expect(logs).toContainEqual(expect.objectContaining({ route: SHOP_PATHS.checkout, status: 500, err: expect.stringMatching(/trim/) }));
 
     await write<PlatformRelease>(platformUrl('rollback'), { to_release: 1 });
     const verifyingSince = performance.now();
@@ -157,20 +150,29 @@ it.each(releases)('deploys $summary normally, breaks the live journey within 5 s
     expect(await read(shopUrl(SHOP_PATHS.orders))).toContainEqual(first);
   }, 15_000);
 
-it('replaces the previous release defect when the next break picks a different variant', async () => {
-  const first = await order();
-  const pick = vi.spyOn(Math, 'random').mockReturnValue(0.5);
-  try {
+it('deploys menu-refresh on two consecutive bad-release button presses', async () => {
+  const pick = vi.spyOn(Math, 'random');
+  for (const [release, randomValue] of [[2, 0.5], [3, 0.9]] as const) {
+    pick.mockReturnValue(randomValue);
     await write(world + BREAK_PATHS.bad_release);
-    const invalidMenu = await fetch(shopUrl(SHOP_PATHS.menu));
-    expect(invalidMenu.status).toBe(500);
-    await invalidMenu.body?.cancel();
 
-    pick.mockReturnValue(0.1);
-    await write(world + BREAK_PATHS.bad_release);
-  } finally {
-    pick.mockRestore();
+    const current = await read<PlatformRelease[]>(platformUrl('releases'));
+    expect(current).toContainEqual(expect.objectContaining({ n: release, summary: 'Refresh the menu', current: true }));
+    const menu = await fetch(shopUrl(SHOP_PATHS.menu));
+    expect(menu.status).toBe(500);
+    await menu.body?.cancel();
   }
+});
+
+it('replaces the previous release defect when explicitly deploying a different variant', async () => {
+  const first = await order();
+  const [promoValidation, menuRefresh] = releases;
+  await deployLiveVariant(worldPort, menuRefresh);
+  const invalidMenu = await fetch(shopUrl(SHOP_PATHS.menu));
+  expect(invalidMenu.status).toBe(500);
+  await invalidMenu.body?.cancel();
+
+  await deployLiveVariant(worldPort, promoValidation);
 
   const failed = await post(shopUrl(SHOP_PATHS.checkout), checkoutRequest(await cart('prod')));
   expect(failed.status).toBe(500);
