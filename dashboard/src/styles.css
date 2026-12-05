@@ -1,0 +1,104 @@
+:root {
+  color-scheme: light dark;
+  --background: #ffffff;
+  --panel: #e8dcc4;
+  --text: #283b2f;
+  --accent: #8b5cf6;
+  --live: #187442;
+  --waiting: #8a5305;
+  color: var(--text);
+  background: var(--background);
+  font-family: system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #000000;
+    --panel: #283b2f;
+    --text: #e8dcc4;
+    --live: #76dda2;
+    --waiting: #f5c36c;
+  }
+}
+
+* { box-sizing: border-box; }
+body, p, h1, h2, ol, pre { margin: 0; }
+
+.header {
+  border-bottom: 1px solid var(--panel);
+}
+
+.header-content, main {
+  width: min(100% - 2rem, 64rem);
+  margin-inline: auto;
+}
+
+.header-content, .brand, .connection {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.header-content {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding-block: 1rem;
+}
+
+.brand img { display: block; }
+.brand-name { font-size: 1.5rem; font-weight: 750; }
+.tagline { font-size: 0.875rem; }
+
+.connection {
+  gap: 0.5rem;
+  font-weight: 650;
+}
+
+.connection::before {
+  content: '';
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--waiting);
+}
+
+.connection[data-connection='live']::before { background: var(--live); }
+
+main { padding-block: clamp(2rem, 5vw, 4rem); }
+h1 { font-size: clamp(2rem, 6vw, 3rem); line-height: 1.15; }
+
+.event-list {
+  display: grid;
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0;
+  margin-top: 1.5rem;
+}
+
+.event, .empty {
+  border-radius: 0.75rem;
+  padding: 1rem 1.25rem;
+  background: var(--panel);
+}
+
+.empty { margin-top: 1.5rem; }
+.event:first-child { border-inline-start: 0.25rem solid var(--accent); }
+
+.event-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.event h2 { font-size: 1.125rem; }
+.event time { font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+
+.event pre {
+  margin-top: 0.5rem;
+  color: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
