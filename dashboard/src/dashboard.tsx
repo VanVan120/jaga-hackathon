@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { JOURNEY_NAMES } from '../../shared/src/contracts.ts';
+import { AgentPanels } from './agent-call-card.tsx';
 import { fixedAloneShare, incidentIsActive, incidentStatusLabels, type DashboardModel, type DashboardSession, type TimelineIncident } from './dashboard-state.ts';
 import { DashboardTabPanels, DashboardTabs, type DashboardTab } from './dashboard-tabs.tsx';
 import { DemoControls } from './demo-controls.tsx';
@@ -212,14 +213,18 @@ function DashboardBody({ model, commands, incident }: Pick<ViewProps, 'model' | 
     <main>
       {model.sample && <p className="sample-notice">Showing sample events</p>}
       <DashboardTabs active={active} select={select} />
-      <div className="panes">
-        <ShopPane model={model} />
-        <div className="dashboard-view">
-          <DashboardTabPanels model={model} commands={commands} active={active} />
-          <IncidentPane incident={incident} selected={active === 'timeline'} />
-        </div>
-        <OwnerPhone model={model} commands={commands} />
-      </div>
+      <AgentPanels
+        selected={active === 'timeline'}
+        shop={<ShopPane model={model} />}
+        phone={<OwnerPhone model={model} commands={commands} />}
+        initialTimeline={<IncidentPane incident={incident} selected={active === 'timeline'} />}
+        renderTimeline={(timeline) => (
+          <div className="dashboard-view">
+            <DashboardTabPanels model={model} commands={commands} active={active} />
+            {timeline}
+          </div>
+        )}
+      />
     </main>
   );
 }
