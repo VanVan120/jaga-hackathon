@@ -1,5 +1,6 @@
 import { APPROVAL_DECISIONS, JAGA_PATHS } from '../../../../shared/src/contracts.ts';
-import type { ApprovalDecision, Incident, JagaState, Settings } from '../../../../shared/src/contracts.ts';
+import type { ApprovalDecision, Incident, JagaState, Runbook, Settings } from '../../../../shared/src/contracts.ts';
+import type { DrillStartResult } from '../../brain/drills/index.ts';
 import { SAMPLE_INCIDENT_ID, sampleEventStream, sampleIncident } from '../../sample-events.ts';
 
 interface Runtime {
@@ -12,6 +13,7 @@ interface Runtime {
   stream: () => ReadableStream<Uint8Array>;
   reset: () => Promise<Response>;
   decideApproval: (id: string, decision: ApprovalDecision) => boolean;
+  startDrill?: (runbook: Runbook, reportStart: (result: DrillStartResult) => void) => Promise<boolean[]>;
 }
 
 export type JagaResponder = (
@@ -98,8 +100,29 @@ export function createResponder(runtime?: Runtime): JagaResponder {
           const settings = runtime.updateSettings(await readBody?.().catch(() => undefined));
           return settings ? Response.json(settings) : Response.json({ ok: false, error: 'Invalid settings' }, { status: 400 });
         })();
-      case 'drills':
-        return method === 'POST' ? unavailable() : methodNotAllowed('POST');
+      case 'drills': {
+        if (method !== 'POST') return methodNotAllowed('POST');
+        const startDrill = runtime?.startDrill;
+        if (!startDrill) return unavailable();
+        return (async () => {
+          const body = await readBody?.().catch(() => undefined);
+          const id = body && typeof body === 'object' && 'runbook_id' in body ? body.runbook_id : undefined;
+          if (typeof id !== 'string' || !id.trim()) return Response.json({ error: 'Invalid runbook ID' }, { status: 400 });
+          const runbook = runtime.state.snapshot().runbooks.find(entry => entry.id === id);
+          if (!runbook) return Response.json({ error: 'Runbook not found' }, { status: 404 });
+          const start = await new Promise<DrillStartResult>((resolve, reject) => {
+            void startDrill(runbook, resolve).then(
+              () => resolve({ started: false, reason: 'The drill was canceled before it started.' }),
+              (error: unknown) => {
+                console.error(`Could not complete the drill for ${id}.`);
+                reject(error);
+              },
+            );
+          });
+          return start.started ? Response.json({ ok: true }, { status: 202 })
+            : Response.json({ error: start.reason }, { status: 409 });
+        })();
+      }
       default:
         return Response.json({ error: 'Path not found' }, { status: 404 });
     }
