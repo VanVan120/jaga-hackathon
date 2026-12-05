@@ -34,9 +34,9 @@ function fixture(wrap?: (transport: typeof fetch) => typeof fetch) {
   const checkoutBlocked = { prod: false, staging: false };
   const history: PlatformChange[] = [
     { t: new Date(epoch - 2_000).toISOString(), type: 'config', actor: 'developer',
-      detail: { version: 6, previous_version: 1 } },
+      detail: { version: 6, previous_version: 1, key: 'LOG_LEVEL' } },
     { t: new Date(epoch - 1_000).toISOString(), type: 'config', actor: 'developer',
-      detail: { version: 8, previous_version: 6 } },
+      detail: { version: 8, previous_version: 6, key: 'PAYMENT_URL' } },
   ];
   const transport: typeof fetch = async (input, options) => {
     const url = new URL(String(input));
@@ -228,10 +228,12 @@ it('refuses an unknown action and unsafe config parameters and records the refus
 });
 
 it.each([
-  { current: 8, config: true, expected: 7 },
-  { current: 8, config: false, expected: undefined },
-  { current: 1, config: true, expected: undefined },
-])('handles M1 history without a recorded predecessor: $current, config $config', async ({ current, config, expected }) => {
+  { current: 8, config: true, status: 'escalated' },
+  { current: 8, config: false, status: 'investigating' },
+  { current: 1, config: true, status: 'investigating' },
+])('does not propose an M1 restore without a recorded predecessor: $current, config $config', async ({
+  current, config, status,
+}) => {
   const f = fixture();
   f.checkoutDown.staging = false;
   f.checkoutBlocked.prod = true;
@@ -243,15 +245,10 @@ it.each([
   await vi.advanceTimersByTimeAsync(6_000);
 
   const [incident] = f.runtime.state.snapshot().incidents;
-  const proposals = f.events.filter(({ type }) => type === 'approval.requested');
-  if (expected === undefined) {
-    expect(proposals).toEqual([]);
-    expect(incident.status).toBe('investigating');
-  } else {
-    expect(proposals).toEqual([expect.objectContaining({
-      payload: expect.objectContaining({ action_params: { version: expected } }),
-    })]);
-    expect(incident.status).toBe('awaiting_approval');
+  expect(f.events.filter(({ type }) => type === 'approval.requested')).toEqual([]);
+  expect(incident.status).toBe(status);
+  if (status === 'escalated') {
+    expect(f.runtime.state.snapshot().audit).toEqual([expect.objectContaining({ type: 'proposal', ok: false })]);
   }
   expect(f.writes).toEqual([]);
 });

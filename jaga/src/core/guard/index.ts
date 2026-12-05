@@ -1,19 +1,34 @@
 import { randomUUID } from 'node:crypto';
 import {
-  MAX_ACTION_ATTEMPTS, type ApprovalDecision, type ConfigRestoreRequest, type EventType, type Incident,
+  ACTION_NAMES, DISK_FULL_FLAG, MAX_ACTION_ATTEMPTS, TRUST_LEVELS,
+  type ActionName, type ApprovalDecision, type Environment, type EventType, type Incident, type TrustLevel,
 } from '../../../../shared/src/contracts.ts';
-import { restoreConfig } from '../actions/restore-config.ts';
+import { ACTION_POLICY, noParams, prepareRepair, type PreparedRepair, type SelectConfig } from '../actions/catalog.ts';
+import { UnsafeConfigHistory } from '../actions/restore-config.ts';
+import { verifyJourneys } from '../actions/verification.ts';
 import type { createAuditLog } from '../audit/index.ts';
 import type { createEvents } from '../api/events.ts';
 import type { createStateStore } from '../incidents/state.ts';
 import { guardedPlatform } from './platform.ts';
 
 interface Proposal {
-  id: string;
   incident: Incident;
-  params: ConfigRestoreRequest;
-  previous: number;
+  repair: PreparedRepair;
+  level: TrustLevel;
   decision?: ApprovalDecision;
+}
+
+const limitReason = 'The repair attempt limit was reached.';
+
+function evidenceConflicts({ signature }: Incident, repair: PreparedRepair) {
+  if (!signature) return false;
+  const { action } = repair.command;
+  return signature.resource_flags.some((flag) => action !== 'free_disk_space' || flag !== DISK_FULL_FLAG)
+    || signature.dependency_down.some((dependency) => {
+      if (action === 'set_flag' && dependency === 'payment_provider') return false;
+      // A database path change can itself account for a failed database check.
+      return !(repair.restoresDatabasePath && signature.change_correlation === 'config' && dependency === 'database');
+    });
 }
 
 export function createGuard(
@@ -26,177 +41,255 @@ export function createGuard(
   const platform = guardedPlatform(transport);
   const proposals = new Map<string, Proposal>();
   const preparing = new Set<string>();
-  const active = new Set<string>();
+  const active = new Map<Environment, symbol>();
+  const lastRepair = new Map<Environment, Proposal>();
 
   function publish(type: EventType, payload: Record<string, unknown>) {
     events.publish({ type, t: new Date().toISOString(), payload });
   }
 
-  function escalate(incident: Incident, reason: string) {
-    const current = state.getIncident(incident.id);
+  function escalate(id: string, reason: string) {
+    const current = state.getIncident(id);
     if (current && current.status !== 'resolved' && current.status !== 'escalated') {
-      state.transition(incident.id, 'escalated', {}, reason);
+      state.transition(id, 'escalated', {}, reason);
     }
   }
 
-  function placeProposal(incident: Incident, params: unknown, current: number,
-    changes: Awaited<ReturnType<typeof platform.configHistory>>, selected?: number) {
-    const latest = state.getIncident(incident.id);
-    if (pendingReset() || latest?.status !== 'investigating' || latest.attempts >= MAX_ACTION_ATTEMPTS) return;
-    const incident_id = incident.id;
-    const proposal = restoreConfig.precheck(params, current, changes, selected);
-    if (!proposal) {
-      audit.append('proposal', { incident_id, action: restoreConfig.name, ok: false, reason: 'Config precheck failed' });
+  function refusal(id: string, reason: string, action?: ActionName) {
+    audit.append('proposal', { incident_id: id, ...(action && { action }), ok: false, reason });
+  }
+
+  function proposalBlock(incident: Incident | undefined) {
+    if (incident && incident.attempts >= MAX_ACTION_ATTEMPTS) return limitReason;
+    if (incident?.status !== 'investigating' || pendingReset() || active.has(incident.env)) {
+      return 'Incident cannot accept a proposal';
+    }
+  }
+
+  function actionPayload({ incident, repair }: Proposal) {
+    return { incident_id: incident.id, action: repair.command.action, action_params: repair.command.params };
+  }
+
+  async function compensate(proposal: Proposal, owner = false) {
+    const { incident, repair } = proposal;
+    const reversal = repair.reversal;
+    if (!reversal) return { restored: true, audited: true };
+    let ok = false;
+    let written = false;
+    try {
+      if (await reversal.needed()) {
+        await platform.apply(incident.env, reversal.command);
+        written = true;
+      }
+      ok = true;
+    } catch {
+      // Another change or an unreadable platform can prevent safe compensation.
+    }
+    let audited = false;
+    try {
+      audit.append('undo', {
+        incident_id: incident.id, action: repair.command.action, action_params: reversal.command.params,
+        ok, written, ...(owner && { actor: 'owner' }),
+      });
+      audited = true;
+    } catch {
+      console.error(`Could not record the undo for incident ${incident.id}.`);
+    }
+    return { restored: ok, audited };
+  }
+
+  async function undo(incidentId: string) {
+    const current = state.getIncident(incidentId);
+    if (current?.status !== 'resolved' || pendingReset() || active.has(current.env)) return false;
+    const proposal = lastRepair.get(current.env);
+    if (proposal?.incident.id !== incidentId || !proposal.repair.reversal) return false;
+
+    const token = Symbol();
+    active.set(current.env, token);
+    try {
+      const { restored, audited } = await compensate(proposal, true);
+      if (restored) lastRepair.delete(current.env);
+      return restored && audited;
+    } finally {
+      release(current.env, token);
+    }
+  }
+
+  async function applyAndVerify(proposal: Proposal) {
+    const { incident: { id, env }, repair } = proposal;
+    const payload = actionPayload(proposal);
+    let ok = false;
+    try {
+      await platform.apply(env, repair.command);
+      ok = true;
+    } catch {
+      // A transport error can occur after the platform has applied the change.
+    }
+    audit.append('action', { ...payload, ok });
+    publish('action.finished', { ...payload, ok });
+    if (!ok) return undefined;
+
+    state.transition(id, 'verifying');
+    const firstPassing = await verifyJourneys(env, events.subscribe);
+    const passed = firstPassing !== undefined;
+    audit.append('verification', { ...payload, ok: passed });
+    publish(passed ? 'verify.passed' : 'verify.failed', payload);
+    return firstPassing;
+  }
+
+  function release(env: Environment, token: symbol) {
+    if (active.get(env) === token) active.delete(env);
+  }
+
+  async function execute(proposal: Proposal, token: symbol) {
+    const { incident, repair, level } = proposal;
+    const { id, env } = incident;
+    const current = state.getIncident(id);
+    const requiredStatus = level === 'auto' ? 'investigating' : 'awaiting_approval';
+    if (current?.status !== requiredStatus) return;
+
+    let reason: string | undefined;
+    if (current.attempts >= MAX_ACTION_ATTEMPTS) reason = limitReason;
+    else if (evidenceConflicts(current, repair)) reason = 'The shop has additional problems that this repair cannot address.';
+    else if (!await repair.ready().catch(() => false)) reason = 'The shop changed or could not be checked before the repair.';
+    if (reason) {
+      audit.append('action', { ...actionPayload(proposal), ok: false, reason });
+      escalate(id, reason);
       return;
     }
-    const id = randomUUID();
-    const payload = { incident_id, action: restoreConfig.name, action_params: proposal, approval_id: id, level: restoreConfig.cap };
-    audit.append('proposal', { ...payload, ok: true, previous_version: current });
-    proposals.set(id, { id, incident: latest, params: proposal, previous: current });
-    state.transition(incident_id, 'awaiting_approval');
-    publish('approval.requested', payload);
-    return id;
+
+    const attempts = current.attempts + 1;
+    state.transition(id, 'acting', { attempts });
+    publish('action.started', actionPayload(proposal));
+
+    let interrupted = false;
+    try {
+      const firstPassing = await applyAndVerify(proposal);
+      if (firstPassing !== undefined) {
+        lastRepair.set(env, proposal);
+        state.transition(id, 'resolved', {
+          time_to_repair_s: Math.max(0, (firstPassing - Date.parse(incident.opened_at)) / 1_000),
+        });
+        return;
+      }
+    } catch {
+      interrupted = true;
+      if (lastRepair.get(env) === proposal) lastRepair.delete(env);
+      console.error(`Could not complete the repair for incident ${id}.`);
+    }
+
+    // Compensate even when auditing or updating incident state failed after the platform write.
+    const { restored, audited } = await compensate(proposal);
+    if (!restored) {
+      escalate(id, 'The previous shop state could not be restored safely.');
+    } else if (interrupted || !audited) {
+      escalate(id, 'The repair could not be completed because of an internal error.');
+    } else if (attempts >= MAX_ACTION_ATTEMPTS) {
+      escalate(id, limitReason);
+    } else {
+      // The next cause can be proposed as soon as investigation resumes.
+      release(env, token);
+      state.transition(id, 'investigating');
+    }
+  }
+
+  function startExecution(proposal: Proposal) {
+    const { id, env } = proposal.incident;
+    const token = Symbol();
+    active.set(env, token);
+    void Promise.resolve().then(() => execute(proposal, token)).catch(() => {
+      try {
+        escalate(id, 'The repair could not be completed.');
+      } catch {
+        console.error(`Could not record the escalation for incident ${id}.`);
+      }
+    }).finally(() => release(env, token));
   }
 
   async function prepare(
-    incident: Incident,
-    action: string,
-    params: unknown,
-    select?: (current: number, changes: Awaited<ReturnType<typeof platform.configHistory>>) => number | undefined,
+    incident: Incident, action: string, params: unknown, requestedLevel: TrustLevel, select?: SelectConfig,
   ) {
+    const name = ACTION_NAMES.find((name) => name === action);
+    if (!name) return refusal(incident.id, 'Action is outside the catalog');
+    if (!TRUST_LEVELS.includes(requestedLevel)) return refusal(incident.id, 'Invalid trust level', name);
+
     const latest = state.getIncident(incident.id);
-    if (action !== restoreConfig.name || pendingReset() || latest?.status !== 'investigating'
-      || latest.attempts >= MAX_ACTION_ATTEMPTS || preparing.has(incident.id)) {
-      audit.append('proposal', {
-        incident_id: incident.id, ok: false,
-        reason: action === restoreConfig.name ? 'Incident cannot accept a proposal' : 'Action is outside the catalog',
-      });
+    const blocked = proposalBlock(latest);
+    if (!latest || blocked || preparing.has(incident.id)) {
+      return refusal(incident.id, blocked ?? 'Incident cannot accept a proposal', name);
+    }
+
+    const cap = ACTION_POLICY[name].cap;
+    const level = TRUST_LEVELS.indexOf(requestedLevel) > TRUST_LEVELS.indexOf(cap) ? cap : requestedLevel;
+    if (name === 'escalate_to_human') {
+      if (!noParams(params)) return refusal(incident.id, 'Action precheck failed', name);
+      const payload = { incident_id: incident.id, action: name, action_params: {}, level };
+      audit.append('proposal', { ...payload, ok: true });
+      if (level === 'shadow') {
+        publish('incident.step', payload);
+        return;
+      }
+      // Escalating alerts the owner without spending a shop repair attempt.
+      audit.append('action', { ...payload, ok: true });
+      escalate(incident.id, 'The shop needs a developer to check it safely.');
       return;
     }
+
     preparing.add(incident.id);
     try {
-      const readings = await Promise.all([
-        platform.configVersion(latest.env), platform.configHistory(latest.env),
-      ]).catch(() => undefined);
-      // Reset temporarily clears state. Keep the result until the reset commits or rolls back.
+      let repair: PreparedRepair | undefined;
+      let precheckFailure: string | undefined;
+      try {
+        repair = await prepareRepair(name, params, platform.reads(latest.env), select);
+      } catch (error) {
+        precheckFailure = error instanceof UnsafeConfigHistory ? error.message : 'Action precheck could not read the platform';
+      }
+      // Reset temporarily clears state. Keep the result until reset commits or rolls back.
       const reset = pendingReset();
       if (reset) {
         await reset;
         if (!state.getIncident(incident.id)) return;
       }
-      if (!readings) {
-        const reason = 'Config precheck could not read platform history';
-        audit.append('proposal', { incident_id: incident.id, ok: false, reason });
-        if (select) throw new Error(reason);
+      const blocked = proposalBlock(state.getIncident(incident.id));
+      if (blocked) return refusal(incident.id, blocked, name);
+      if (precheckFailure) {
+        refusal(incident.id, precheckFailure, name);
+        if (select) throw new Error(precheckFailure);
         return;
       }
-      const [current, changes] = readings;
-      if (!select) return placeProposal(latest, params, current, changes);
-      const version = select(current, changes);
-      if (version !== undefined) return placeProposal(latest, { version }, current, changes, version);
+      if (!repair) {
+        // The temporary M1 selector may have found no relevant config change.
+        if (!select) refusal(incident.id, 'Action precheck failed', name);
+        return;
+      }
+      const proposal: Proposal = { incident: latest, repair, level };
+      const payload = { ...actionPayload(proposal), level };
+      const previous = repair.reversal?.command;
+      const previousVersion = previous?.action === 'restore_config' ? { previous_version: previous.params.version } : {};
+      if (level === 'ask') {
+        const id = randomUUID();
+        const request = { ...payload, approval_id: id };
+        audit.append('proposal', { ...request, ...previousVersion, ok: true });
+        state.transition(incident.id, 'awaiting_approval');
+        proposals.set(id, proposal);
+        publish('approval.requested', request);
+        return id;
+      }
+
+      audit.append('proposal', { ...payload, ...previousVersion, ok: true });
+      if (level === 'auto') startExecution(proposal);
+      else publish('incident.step', payload);
     } finally {
       preparing.delete(incident.id);
     }
   }
 
-  function propose(incident: Incident, action: string, params: unknown) {
-    return prepare(incident, action, params);
+  function propose(incident: Incident, action: string, params: unknown, level: TrustLevel = 'ask') {
+    return prepare(incident, action, params, level);
   }
 
-  function proposePreviousConfig(incident: Incident, select: NonNullable<Parameters<typeof prepare>[3]>) {
-    return prepare(incident, restoreConfig.name, undefined, select);
-  }
-
-  async function undo(proposal: Proposal) {
-    const { incident, params, previous } = proposal;
-    let ok = false;
-    try {
-      const current = await platform.configVersion(incident.env);
-      if (current === params.version) {
-        await restoreConfig.undo((body) => platform.restore(incident.env, body), previous);
-      } else if (current !== previous) {
-        throw new Error('Config changed during the attempt');
-      }
-      ok = true;
-    } catch {
-      // Escalate when the previous config cannot be restored safely.
-    }
-    let audited = false;
-    try {
-      audit.append('undo', { incident_id: incident.id, action: restoreConfig.name, version: previous, ok });
-      audited = true;
-    } catch {
-      console.error(`Could not record the settings undo for incident ${incident.id}.`);
-    }
-    return { restored: ok, audited };
-  }
-
-  async function applyAndVerify(proposal: Proposal, payload: Record<string, unknown>) {
-    const { incident, params } = proposal;
-    const { id, env } = incident;
-    let ok = false;
-    try {
-      await restoreConfig.execute((body) => platform.restore(env, body), params);
-      ok = true;
-    } catch {
-      // A transport error can happen after the platform has applied the change.
-    }
-    audit.append('action', { ...payload, ok });
-    publish('action.finished', { ...payload, ok });
-    if (!ok) return false;
-
-    state.transition(id, 'verifying');
-    const firstPassing = await restoreConfig.verify(env, events.subscribe);
-    const passed = firstPassing !== undefined;
-    audit.append('verification', { ...payload, ok: passed });
-    publish(passed ? 'verify.passed' : 'verify.failed', payload);
-    if (!passed) return false;
-    state.transition(id, 'resolved', {
-      time_to_repair_s: Math.max(0, (firstPassing - Date.parse(incident.opened_at)) / 1_000),
-    });
-    return true;
-  }
-
-  async function execute(proposal: Proposal) {
-    const { incident, params, previous } = proposal;
-    const { id: incident_id, env } = incident;
-    const payload = { incident_id, action: restoreConfig.name, action_params: params };
-    const current = state.getIncident(incident_id);
-    if (current?.status !== 'awaiting_approval' || current.attempts >= MAX_ACTION_ATTEMPTS) return;
-    const signature = current.signature;
-    if (signature && (signature.dependency_down.length || signature.resource_flags.length)) {
-      audit.append('action', { ...payload, ok: false, reason: 'Evidence conflicts with a config restore' });
-      escalate(incident, 'The shop has additional problems that a settings restore cannot address.');
-      return;
-    }
-    if (await platform.configVersion(env) !== previous) {
-      audit.append('action', { ...payload, ok: false, reason: 'Config changed before approval' });
-      escalate(incident, 'The shop settings changed before approval.');
-      return;
-    }
-    const attempts = current.attempts + 1;
-    state.transition(incident_id, 'acting', { attempts });
-    publish('action.started', payload);
-
-    let interrupted = false;
-    try {
-      if (await applyAndVerify(proposal, payload)) return;
-    } catch {
-      interrupted = true;
-      console.error(`Could not complete the settings repair for incident ${incident_id}.`);
-    }
-
-    // Compensate once even when an audit or incident-state write failed after the platform change.
-    const { restored, audited } = await undo(proposal);
-    if (!restored) {
-      escalate(incident, 'The previous settings could not be restored safely.');
-    } else if (interrupted || !audited) {
-      escalate(incident, 'The settings repair was undone after an internal error.');
-    } else if (attempts >= MAX_ACTION_ATTEMPTS) {
-      escalate(incident, 'The repair attempt limit was reached.');
-    } else {
-      state.transition(incident_id, 'investigating');
-    }
+  function proposePreviousConfig(incident: Incident, select: SelectConfig) {
+    return prepare(incident, 'restore_config', undefined, 'ask', select);
   }
 
   function decide(id: string, decision: ApprovalDecision) {
@@ -204,29 +297,21 @@ export function createGuard(
     const proposal = proposals.get(id);
     if (!proposal) return false;
     if (proposal.decision) return proposal.decision === decision;
-    const { incident } = proposal;
-    const payload = { incident_id: incident.id, action: restoreConfig.name, approval_id: id, decision };
+    const { incident, repair } = proposal;
+    if (state.getIncident(incident.id)?.status !== 'awaiting_approval' || active.has(incident.env)) return false;
+
+    const payload = { incident_id: incident.id, action: repair.command.action, approval_id: id, decision };
     audit.append('approval', payload);
     proposal.decision = decision;
-    if (decision === 'approve') active.add(incident.id);
+    if (decision === 'approve') startExecution(proposal);
     publish('approval.decided', payload);
-    if (decision === 'deny') {
-      escalate(incident, 'The owner declined the proposed repair.');
-    } else {
-      void execute(proposal).catch(() => {
-        try {
-          escalate(incident, 'The settings repair could not be completed.');
-        } catch {
-          console.error(`Could not record the escalation for incident ${incident.id}.`);
-        }
-      }).finally(() => active.delete(incident.id));
-    }
+    if (decision === 'deny') escalate(incident.id, 'The owner declined the proposed repair.');
     return true;
   }
 
   return {
-    propose, proposePreviousConfig, decide,
+    propose, proposePreviousConfig, decide, undo,
     isActive: () => active.size > 0,
-    reset: () => proposals.clear(),
+    reset: () => { proposals.clear(); lastRepair.clear(); },
   };
 }
