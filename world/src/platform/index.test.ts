@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,6 +79,12 @@ async function checkout(env: Environment, cart_id?: string) {
 
 async function deploy(env: Environment) {
   return send(platformPath('deploy', env), { source, summary: 'Update the menu' });
+}
+
+async function readChangeArchives(env: Environment) {
+  const folder = join(runtime, env);
+  const archives = (await readdir(folder)).filter((name) => /^changes-.+\.jsonl$/.test(name));
+  return Promise.all(archives.map((name) => readFile(join(folder, name))));
 }
 
 it('deploys and rolls back the serving release, with each switch within 3 seconds', async () => {
@@ -197,6 +203,54 @@ it('resets both real shops to release 1 within 5 seconds with fresh ordering dat
     expect(await getJson(base + platformPath('config', env))).toMatchObject({ version: 1 });
     expect(await getJson(base + platformPath('dependencies', env)))
       .toMatchObject({ payment_provider: { status: 'up' } });
+  }
+}, 9000);
+
+it('archives both change histories and starts fresh logs on global reset', async () => {
+  const before = await Promise.all(ENVIRONMENTS.map(async (env) => {
+    expect((await send(platformPath('config', env), { key: 'LOG_LEVEL', value: 'error' })).status).toBe(200);
+    expect(await getJson(base + platformPath('changes', env))).toEqual([
+      expect.objectContaining({ type: 'config', detail: expect.objectContaining({ key: 'LOG_LEVEL', value: 'error' }) }),
+    ]);
+    const path = join(runtime, env, 'changes.jsonl');
+    return { env, path, history: await readFile(path) };
+  }));
+
+  expect((await send(PLATFORM_PATHS.reset)).status).toBe(200);
+  for (const { env, path, history } of before) {
+    expect(await getJson(base + platformPath('changes', env))).toEqual([]);
+    expect(await readFile(path, 'utf8')).toBe('');
+    expect(await readChangeArchives(env)).toEqual([history]);
+  }
+}, 9000);
+
+it('archives only staging history on drill reset and keeps earlier archives on repeat resets', async () => {
+  const prodChanges = base + platformPath('changes', 'prod');
+  const stagingChanges = base + platformPath('changes', 'staging');
+  const stagingLog = join(runtime, 'staging', 'changes.jsonl');
+  expect((await send(platformPath('config', 'prod'), { key: 'LOG_LEVEL', value: 'error' })).status).toBe(200);
+  const prodHistory = await getJson<PlatformChange[]>(prodChanges);
+  expect(prodHistory).toHaveLength(1);
+  const prodLog = join(runtime, 'prod', 'changes.jsonl');
+  const prodBytes = await readFile(prodLog);
+
+  const history: Buffer[] = [];
+  for (const value of ['error', 'warn']) {
+    expect((await send(platformPath('config', 'staging'), { key: 'LOG_LEVEL', value })).status).toBe(200);
+    expect(await getJson(stagingChanges)).toEqual([
+      expect.objectContaining({ type: 'config', detail: expect.objectContaining({ key: 'LOG_LEVEL', value }) }),
+    ]);
+    history.push(await readFile(stagingLog));
+
+    expect((await send(platformPath('drill_reset', 'staging'), {}, 'drill')).status).toBe(200);
+    expect(await getJson(stagingChanges)).toEqual([]);
+    expect(await readFile(stagingLog, 'utf8')).toBe('');
+    const archives = await readChangeArchives('staging');
+    expect(archives).toHaveLength(history.length);
+    expect(archives).toEqual(expect.arrayContaining(history));
+    expect(await getJson(prodChanges)).toEqual(prodHistory);
+    expect(await readFile(prodLog)).toEqual(prodBytes);
+    expect(await readChangeArchives('prod')).toEqual([]);
   }
 }, 9000);
 

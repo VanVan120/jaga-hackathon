@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, mkdtemp, open, readdir, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -146,6 +147,18 @@ export async function startEnvironment(settings: EnvironmentSettings) {
     await appendLine(changeLog, { t: new Date().toISOString(), type, actor, detail });
   }
 
+  async function resetChangeLog(): Promise<void> {
+    await ownFile(changeLog);
+    const archive = await fileInfo(changeLog) && join(folder, `changes-${Date.now()}-${randomUUID()}.jsonl`);
+    if (archive) await rename(changeLog, archive);
+    try {
+      await writeText(changeLog, '');
+    } catch (error) {
+      if (archive) await rename(archive, changeLog);
+      throw error;
+    }
+  }
+
   async function select(nextRelease: number, nextConfig: PlatformConfig, emptyData = false): Promise<void> {
     await closeShop();
     let archivedData: string | undefined;
@@ -162,6 +175,7 @@ export async function startEnvironment(settings: EnvironmentSettings) {
       await launch(nextRelease, nextConfig);
       if (release !== nextRelease) await writeText(currentRelease, String(nextRelease));
       if (config.version !== nextConfig.version) await writeText(currentConfig, String(nextConfig.version));
+      if (emptyData) await resetChangeLog();
     } catch (error) {
       await closeShop();
       if (archivedData && await fileInfo(archivedData)) {
@@ -339,14 +353,11 @@ export async function startEnvironment(settings: EnvironmentSettings) {
       await record('restart', actor, { name: 'payment_provider', up });
       return { up };
     },
-    async reset(actor: ChangeActor) {
-      const previous_release = release;
-      const previous_version = config.version;
+    async reset(_actor: ChangeActor) {
       const first = await readConfig(1);
       await cleanTmp();
       await payments!.set(true);
       await select(1, first, true);
-      await record('restart', actor, { previous_release, previous_version, release, version: first.version, restarted: true });
       return { release };
     },
   };
