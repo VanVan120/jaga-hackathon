@@ -10,6 +10,8 @@ When dependencies.json shows payment_provider down and checkout fails, recommend
 
 Use an empty need_more_evidence list when the evidence supports a decision. Do not request a file already supplied just because older material was clipped. If essential evidence is missing, request only one of these filenames: README.md, journeys.json, errors.txt, changes.json, release_diff.patch, config_diff.txt, resources.json, dependencies.json, actions.json, runbooks_index.md.
 
+Write runbook_title as a short verb phrase describing the actual shop fix, for example "Restore the last working payment settings". Write runbook_when as one sentence describing the symptoms and the change or condition that makes the fix relevant, for example "Checkout fails right after a payment setting was changed." Keep evidence filenames out of both fields. Leave out notes about whether a runbook already exists.
+
 Write owner_message in English, Malay and Chinese. Use plain words, with two sentences at most in each language.
 
 Evidence files follow as JSON.
