@@ -17,8 +17,11 @@ npm run dev
 | --- | --- |
 | Developer dashboard | [http://127.0.0.1:5173/](http://127.0.0.1:5173/) |
 | Owner page, for the shop owner | [http://127.0.0.1:5173/owner.html](http://127.0.0.1:5173/owner.html) |
+| Intro page | [http://127.0.0.1:5173/intro.html](http://127.0.0.1:5173/intro.html) |
 | Live demo shop | [http://127.0.0.1:4000/](http://127.0.0.1:4000/) |
 | Break panel | Open **Break it** on the dashboard or send `POST http://127.0.0.1:4500/chaos/bad-config` directly. |
+
+A static preview of the intro page and the owner page is deployed with GitHub Pages: [https://vanvan120.github.io/jaga-hackathon/](https://vanvan120.github.io/jaga-hackathon/). It shows the design with sample data only. The engine, the demo shop and the Codex investigator run locally, as described above.
 
 ## Demo
 
@@ -52,4 +55,4 @@ This is a local demo with synthetic customer data and simulated payments. The au
 
 The lead scoped each change, a builder wrote the tests and implementation, and a separate checker verified the result. The [Codex log](docs/codex-log.md) records the work and the issues the checkers caught.
 
-Codex wrote the product on the day: the engine, the demo shop, the dashboard and the tests. A second AI assistant, Claude Code, helped us plan, write prompts for Codex and run checks. In the last hour it also wrote the bug banner on the developer dashboard and the script that links the owner page to the engine (`dashboard/public/owner-live.js`). The owner page (`dashboard/public/owner.html`) is our own design prototype, also made on the day.
+Codex wrote the product on the day: the engine, the demo shop, the dashboard and the tests. A second AI assistant, Claude Code, helped us plan, write prompts for Codex and run checks. In the last hour it also wrote the bug banner and the change view on the developer dashboard, the script that links the owner page to the engine (`dashboard/public/owner-live.js`), and the intro page (`dashboard/public/intro.html`). The owner page (`dashboard/public/owner.html`) is our own design prototype, also made on the day.
