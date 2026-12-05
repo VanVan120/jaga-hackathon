@@ -43,6 +43,7 @@ export function createGuard(
   const preparing = new Set<string>();
   const active = new Map<Environment, symbol>();
   const lastRepair = new Map<Environment, Proposal>();
+  const pickupRecovery = new Map<Environment, Proposal>();
 
   function publish(type: EventType, payload: Record<string, unknown>) {
     events.publish({ type, t: new Date().toISOString(), payload });
@@ -70,7 +71,7 @@ export function createGuard(
     return { incident_id: incident.id, action: repair.command.action, action_params: repair.command.params };
   }
 
-  async function compensate(proposal: Proposal, owner = false) {
+  async function compensate(proposal: Proposal, actor?: 'owner' | 'jaga') {
     const { incident, repair } = proposal;
     const reversal = repair.reversal;
     if (!reversal) return { restored: true, audited: true };
@@ -89,7 +90,7 @@ export function createGuard(
     try {
       audit.append('undo', {
         incident_id: incident.id, action: repair.command.action, action_params: reversal.command.params,
-        ok, written, ...(owner && { actor: 'owner' }),
+        ok, written, ...(actor && { actor }),
       });
       audited = true;
     } catch {
@@ -98,17 +99,20 @@ export function createGuard(
     return { restored: ok, audited };
   }
 
-  async function undo(incidentId: string) {
+  async function undo(incidentId: string, actor: 'owner' | 'jaga' = 'owner') {
     const current = state.getIncident(incidentId);
     if (current?.status !== 'resolved' || pendingReset() || active.has(current.env)) return false;
-    const proposal = lastRepair.get(current.env);
+    const proposal = (actor === 'jaga' ? pickupRecovery : lastRepair).get(current.env);
     if (proposal?.incident.id !== incidentId || !proposal.repair.reversal) return false;
 
     const token = Symbol();
     active.set(current.env, token);
     try {
-      const { restored, audited } = await compensate(proposal, true);
-      if (restored) lastRepair.delete(current.env);
+      const { restored, audited } = await compensate(proposal, actor);
+      if (restored) {
+        if (lastRepair.get(current.env) === proposal) lastRepair.delete(current.env);
+        if (pickupRecovery.get(current.env) === proposal) pickupRecovery.delete(current.env);
+      }
       return restored && audited;
     } finally {
       release(current.env, token);
@@ -170,6 +174,11 @@ export function createGuard(
         state.transition(id, 'resolved', {
           time_to_repair_s: Math.max(0, (firstPassing - Date.parse(incident.opened_at)) / 1_000),
         });
+        const { command } = repair;
+        if (command.action === 'set_flag' && command.params.flag === 'pay_at_pickup') {
+          if (command.params.value) pickupRecovery.set(env, proposal);
+          else pickupRecovery.delete(env);
+        }
         return;
       }
     } catch {
@@ -312,6 +321,6 @@ export function createGuard(
   return {
     propose, proposePreviousConfig, decide, undo,
     isActive: () => active.size > 0,
-    reset: () => { proposals.clear(); lastRepair.clear(); },
+    reset: () => { proposals.clear(); lastRepair.clear(); pickupRecovery.clear(); },
   };
 }

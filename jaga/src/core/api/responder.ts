@@ -1,5 +1,5 @@
 import { APPROVAL_DECISIONS, JAGA_PATHS } from '../../../../shared/src/contracts.ts';
-import type { ApprovalDecision, Incident, JagaState } from '../../../../shared/src/contracts.ts';
+import type { ApprovalDecision, Incident, JagaState, Settings } from '../../../../shared/src/contracts.ts';
 import { SAMPLE_INCIDENT_ID, sampleEventStream, sampleIncident } from '../../sample-events.ts';
 
 interface Runtime {
@@ -7,6 +7,8 @@ interface Runtime {
     snapshot: () => JagaState;
     getIncident: (id: string) => Incident | undefined;
   };
+  undo: (id: string) => Promise<boolean>;
+  updateSettings: (body: unknown) => Settings | undefined;
   stream: () => ReadableStream<Uint8Array>;
   reset: () => Promise<Response>;
   decideApproval: (id: string, decision: ApprovalDecision) => boolean;
@@ -86,8 +88,17 @@ export function createResponder(runtime?: Runtime): JagaResponder {
         if (method !== 'POST') return methodNotAllowed('POST');
         return runtime ? decideApproval(runtime, path.slice(JAGA_PATHS.approval.indexOf(':id')), readBody) : unavailable();
       case 'undo':
-      case 'drills':
+        if (method !== 'POST') return methodNotAllowed('POST');
+        return runtime ? runtime.undo(path.slice(JAGA_PATHS.undo.indexOf(':incident_id'))).then(ok =>
+          Response.json({ ok }, { status: ok ? 200 : 409 })) : unavailable();
       case 'settings':
+        if (method !== 'POST') return methodNotAllowed('POST');
+        if (!runtime) return unavailable();
+        return (async () => {
+          const settings = runtime.updateSettings(await readBody?.().catch(() => undefined));
+          return settings ? Response.json(settings) : Response.json({ ok: false, error: 'Invalid settings' }, { status: 400 });
+        })();
+      case 'drills':
         return method === 'POST' ? unavailable() : methodNotAllowed('POST');
       default:
         return Response.json({ error: 'Path not found' }, { status: 404 });

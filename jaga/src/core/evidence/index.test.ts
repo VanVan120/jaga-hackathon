@@ -426,3 +426,50 @@ it('completes evidence collection when an unsuccessful reset restores the open i
   expect(await waitForSignature(runtime, id)).toMatchObject({ change_correlation: 'release' });
   expect(readdirSync(directory).sort()).toEqual([...EVIDENCE_FILES].sort());
 });
+
+it('keeps config setting names, masks both secret values and redacts copies throughout evidence', async () => {
+  const normal = { key: 'PAYMENT_URL', value: 'http://healthy.local', previous_value: 'http://old.local' };
+  const sensitive = { key: 'UNLISTED_TOKEN', value: 'new-sensitive-value', previous_value: 'prior-sensitive-value' };
+  const { runtime } = start({
+    changes: [normal, sensitive].map(detail => ({ ...configChange, detail })),
+    logs: [{ t: iso(firstFailure), level: 'error', route: '/api/checkout', status: 500,
+      msg: `Request failed ${sensitive.value} ${sensitive.previous_value}` }],
+  });
+  const { id, directory, read } = open(runtime);
+  await waitForSignature(runtime, id);
+  expect(JSON.parse(read('changes.json')).map((c: PlatformChange) => c.detail)).toEqual([
+    normal, { key: sensitive.key, value: SECRET_MASK, previous_value: SECRET_MASK },
+  ]);
+  expect(read('config_diff.txt')).toContain(sensitive.key);
+  for (const file of readdirSync(directory)) {
+    expect(read(file)).not.toContain(sensitive.value);
+    expect(read(file)).not.toContain(sensitive.previous_value);
+  }
+});
+
+it('continues masking unrecognized secret change fields and their values in other evidence', async () => {
+  const opaque = 'opaque-historical-payload';
+  const { runtime } = start({
+    changes: [{ ...configChange, detail: { key: 'PAYMENT_SECRET', vendor_history: { before: opaque } } }],
+    logs: [{ t: iso(firstFailure), level: 'error', route: '/api/checkout', status: 500, msg: opaque }],
+  });
+  const { id, directory, read } = open(runtime);
+  await waitForSignature(runtime, id);
+  for (const file of readdirSync(directory)) expect(read(file)).not.toContain(opaque);
+});
+
+it('preserves literal config setting names when they contain a known secret value', async () => {
+  const token = { key: 'PAYMENT_TOKEN', value: 'PAYMENT', previous_value: 'key' };
+  const normal = { key: 'PAYMENT_URL', value: 'https://shop.example', previous_value: 'https://old.example' };
+  const { runtime } = start({
+    changes: [token, normal].map(detail => ({ ...configChange, detail })),
+    logs: [{ t: iso(firstFailure), level: 'error', route: '/api/checkout', status: 500, msg: 'PAYMENT and key' }],
+  });
+  const { id, read } = open(runtime);
+  await waitForSignature(runtime, id);
+  expect(JSON.parse(read('changes.json')).map((change: PlatformChange) => change.detail)).toEqual([
+    { key: 'PAYMENT_TOKEN', value: SECRET_MASK, previous_value: SECRET_MASK }, normal,
+  ]);
+  expect(read('config_diff.txt')).toContain('"key": "PAYMENT_URL"');
+  expect(read('errors.txt')).toContain(SECRET_MASK + ' and ' + SECRET_MASK);
+});

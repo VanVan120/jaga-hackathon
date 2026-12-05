@@ -62,6 +62,13 @@ export function createStateStore(
     state = next;
   }
 
+  if (state.incidents.some(incident => incident.status === 'resolved' && !incident.human_needed
+    && incident.steps.some(step => step.status === 'awaiting_approval'))) {
+    commit({ ...state, incidents: state.incidents.map(incident =>
+      incident.status === 'resolved' && incident.steps.some(step => step.status === 'awaiting_approval')
+        ? { ...incident, human_needed: true } : incident) });
+  }
+
   function snapshot(): JagaState {
     return structuredClone({ ...state, audit: auditTail?.() ?? state.audit.slice(-AUDIT_TAIL_LIMIT) });
   }
@@ -108,7 +115,8 @@ export function createStateStore(
     const step = { t, status, ...(reason && { reason }) };
     const updated: Incident = {
       ...incident, ...structuredClone(changes), status, attempts, steps: [...incident.steps, step],
-      human_needed: status === 'escalated' || (changes.human_needed ?? incident.human_needed),
+      human_needed: status === 'escalated' || incident.human_needed || changes.human_needed === true
+        || (incident.status === 'awaiting_approval' && status === 'acting'),
     };
     commit({ ...state, incidents: state.incidents.map((entry) => entry.id === id ? updated : entry) });
     publish({ type: 'incident.step', t, payload: { incident_id: id, status, ...(reason && { reason }) } });
