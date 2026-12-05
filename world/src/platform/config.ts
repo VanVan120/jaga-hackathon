@@ -38,6 +38,26 @@ export function configEnv(config: PlatformConfig): NodeJS.ProcessEnv {
     .map(([key, value]) => [key, value === null ? undefined : String(value)]));
 }
 
+export function stagingSetting(
+  key: string, value: unknown, runtime: string, livePaymentUrl: string, stagingPaymentUrl: string,
+): unknown {
+  if (typeof value !== 'string') return value;
+  if (key === 'PAYMENT_URL') {
+    const url = URL.parse(value);
+    if (url?.origin === livePaymentUrl) {
+      url.host = new URL(stagingPaymentUrl).host;
+      return url.href;
+    }
+  }
+  if (key === 'DB_PATH' || key === 'DATA_DIR') {
+    const liveData = join(runtime, 'prod', 'data');
+    if (inside(liveData, value)) {
+      return join(runtime, 'staging', 'data', relative(liveData, value));
+    }
+  }
+  return value;
+}
+
 export async function validateDataPath(data: string, target: string): Promise<void> {
   if (!inside(data, target) || relative(data, target) === '') {
     throw new PlatformError(400, 'Database paths must stay inside the shop data folder.');

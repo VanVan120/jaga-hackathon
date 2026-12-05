@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
-  DEFAULT_QUOTA_MB, ENVIRONMENTS, HOST, PLATFORM_PATHS, SECRET_MASK, SHOP_PATHS, platformPath,
-  type CartResponse, type ChangeActor, type Environment, type MenuItem, type PlatformChange,
-  type PlatformConfig, type PlatformDependencies, type PlatformRelease, type PlatformResources,
+  DEFAULT_QUOTA_MB, ENVIRONMENTS, HOST, NO_SPACE_LEFT, PLATFORM_PATHS, SECRET_MASK, SHOP_PATHS, platformPath,
+  type CartResponse, type ChangeActor, type CheckoutResponse, type Environment, type MenuItem, type PlatformChange,
+  type PlatformConfig, type PlatformDependencies, type PlatformRelease, type PlatformResources, type PlatformStatus,
 } from '../../../shared/src/contracts.ts';
 import { startPlatform } from './index.ts';
 
@@ -60,17 +60,20 @@ function shop(env: Environment, path: string): string {
   return platform!.shopUrl(env) + path;
 }
 
-async function checkout(env: Environment) {
+async function startCart(env: Environment) {
   const [menu] = await getJson<MenuItem[]>(shop(env, SHOP_PATHS.menu));
   const cart = await fetch(shop(env, SHOP_PATHS.cart), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ item_id: menu.id, qty: 1 }),
   });
   expect(cart.status).toBe(200);
-  const { cart_id } = await cart.json() as CartResponse;
+  return (await cart.json() as CartResponse).cart_id;
+}
+
+async function checkout(env: Environment, cart_id?: string) {
   return fetch(shop(env, SHOP_PATHS.checkout), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cart_id, customer: 'Platform test customer' }),
+    body: JSON.stringify({ cart_id: cart_id ?? await startCart(env), customer: 'Platform test customer' }),
   });
 }
 
@@ -195,4 +198,132 @@ it('resets both real shops to release 1 within 5 seconds with fresh ordering dat
     expect(await getJson(base + platformPath('dependencies', env)))
       .toMatchObject({ payment_provider: { status: 'up' } });
   }
+}, 9000);
+
+it('replays a numbered live release on staging after prod has rolled back', async () => {
+  const file = join(source, 'src', 'menu.ts');
+  const menu = await readFile(file, 'utf8');
+  await writeFile(file, menu.replace('price: 4.50', 'price: NaN'));
+  const deployed = await deploy('prod');
+  expect(deployed.status).toBe(200);
+  const { n } = await deployed.json() as PlatformRelease;
+  const failed = await fetch(shop('prod', SHOP_PATHS.menu));
+  expect(failed.status).toBe(500);
+  const failure = await failed.json();
+  expect((await send(platformPath('rollback', 'prod'), { to_release: 1 })).status).toBe(200);
+
+  // Removing the source overlay also proves replay uses the numbered snapshot.
+  await rm(file);
+  const body = { source: join(runtime, 'prod', 'releases', String(n)), summary: 'Replay menu change' };
+  expect((await send(platformPath('deploy', 'prod'), body, 'drill')).status).toBe(400);
+  const staged = await send(platformPath('deploy', 'staging'), body, 'drill');
+  expect(staged.status).toBe(200);
+  const replay = await staged.json() as PlatformRelease;
+  expect(await getJson(shop('staging', SHOP_PATHS.health))).toMatchObject({ release: replay.n });
+  const stagingFailure = await fetch(shop('staging', SHOP_PATHS.menu));
+  expect(stagingFailure.status).toBe(500);
+  expect(await stagingFailure.json()).toEqual(failure);
+  expect((await checkout('prod')).status).toBe(200);
+  expect(await getJson(base + platformPath('changes', 'staging'))).toEqual([
+    expect.objectContaining({ type: 'release', actor: 'drill', detail: expect.objectContaining({ release: replay.n }) }),
+  ]);
+}, 9000);
+
+it.each(['PAYMENT_URL', 'DB_PATH'] as const)('replays the recorded live %s change with staging resources', async (key) => {
+  const valueFor = (env: Environment) => key === 'PAYMENT_URL'
+    ? platform!.paymentUrl(env) + '/unavailable'
+    : join(runtime, env, 'data', 'missing-folder', 'orders.sqlite');
+  const prodPath = platformPath('config', 'prod');
+  expect((await send(prodPath, { key, value: valueFor('prod') })).status).toBe(200);
+  const failed = await checkout('prod');
+  const status = key === 'DB_PATH' ? 500 : 502;
+  expect(failed.status).toBe(status);
+  const failure = await failed.json();
+  const [observed] = await getJson<PlatformChange[]>(base + platformPath('changes', 'prod'));
+  expect(observed.detail).toMatchObject({ key, value: valueFor('prod') });
+  expect((await send(platformPath('config_restore', 'prod'), { version: 1 })).status).toBe(200);
+
+  const path = platformPath('config', 'staging');
+  const replay = await send(path, { key: observed.detail.key, value: observed.detail.value }, 'drill');
+  expect(replay.status).toBe(200);
+  expect(await getJson(base + path)).toMatchObject({ values: { [key]: valueFor('staging') } });
+  const stagingFailure = await checkout('staging');
+  expect(stagingFailure.status).toBe(status);
+  expect(await stagingFailure.json()).toEqual(failure);
+  expect((await checkout('prod')).status).toBe(200);
+}, 9000);
+
+it('fills the staging quota, toggles its mock, and resets staging while refusing all three drill writes on prod', async () => {
+  const env = 'staging';
+  const payment = { name: 'payment_provider', up: false };
+  for (const [endpoint, body] of [
+    ['drill_fill_disk', {}], ['drill_dependency', payment], ['drill_reset', {}],
+  ] as const) {
+    const refused = await send(platformPath(endpoint, 'prod'), body, 'drill');
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: expect.stringMatching(/staging/i) });
+  }
+
+  expect((await deploy(env)).status).toBe(200);
+  expect((await send(platformPath('config', env), { key: 'LOG_LEVEL', value: 'error' })).status).toBe(200);
+  expect((await checkout(env)).status).toBe(200);
+  const cart = await startCart(env);
+  expect((await send(platformPath('drill_fill_disk', env), {}, 'drill')).status).toBe(200);
+  expect(await getJson(base + platformPath('resources', env))).toMatchObject({ disk_used_pct: 100 });
+  const full = await checkout(env, cart);
+  expect(full.status).toBe(507);
+  expect(await full.json()).toMatchObject({ error: NO_SPACE_LEFT });
+  expect((await send(platformPath('free_disk', env))).status).toBe(200);
+
+  const dependency = platformPath('drill_dependency', env);
+  expect((await send(dependency, payment, 'drill')).status).toBe(200);
+  expect((await checkout(env)).status).toBe(502);
+  expect((await send(dependency, { ...payment, up: true }, 'drill')).status).toBe(200);
+  expect((await checkout(env)).status).toBe(200);
+  expect((await send(dependency, payment, 'drill')).status).toBe(200);
+  expect((await send(platformPath('drill_fill_disk', env), {}, 'drill')).status).toBe(200);
+
+  const reset = await send(platformPath('drill_reset', env), {}, 'drill');
+  expect(reset.status).toBe(200);
+  expect(await reset.json()).toEqual({ release: 1 });
+  expect(await getJson(shop(env, SHOP_PATHS.health))).toMatchObject({ release: 1 });
+  expect(await getJson(base + platformPath('config', env))).toMatchObject({ version: 1 });
+  expect(await getJson(shop(env, SHOP_PATHS.orders))).toEqual([]);
+  expect(await getJson(base + platformPath('dependencies', env))).toMatchObject({ payment_provider: { status: 'up' } });
+  expect((await checkout(env)).status).toBe(200);
+}, 9000);
+
+it('keeps live menu, cart, checkout, orders, release, and settings across staging drills', async () => {
+  const env = 'prod';
+  expect((await deploy(env)).status).toBe(200);
+  expect((await send(platformPath('config', env), { key: 'LOG_LEVEL', value: 'error' })).status).toBe(200);
+  const first = await checkout(env);
+  expect(first.status).toBe(200);
+  const order = await first.json() as CheckoutResponse;
+  const status = await getJson<PlatformStatus>(base + platformPath('status', env));
+  const config = await getJson<PlatformConfig>(base + platformPath('config', env));
+  const operations = [
+    ['drill_fill_disk', {}],
+    ['drill_dependency', { name: 'payment_provider', up: false }],
+    ['drill_reset', {}],
+  ] as const;
+  for (const [endpoint, body] of operations) {
+    const [drill, live] = await Promise.all([
+      send(platformPath(endpoint, 'staging'), body, 'drill'),
+      checkout(env),
+    ]);
+    expect(drill.status).toBe(200);
+    expect(live.status).toBe(200);
+    expect(await live.json()).toMatchObject({ payment: 'card' });
+    const after = await checkout(env);
+    expect(after.status).toBe(200);
+    expect(await after.json()).toMatchObject({ payment: 'card' });
+  }
+  expect(await getJson(shop(env, SHOP_PATHS.menu))).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: 'Nasi Lemak Istimewa' }),
+  ]));
+  expect(await getJson(shop(env, SHOP_PATHS.orders))).toContainEqual(order);
+  expect(await getJson(base + platformPath('status', env)))
+    .toMatchObject({ release: status.release, pid: status.pid, restarts: status.restarts, healthy: true });
+  expect(await getJson(base + platformPath('config', env))).toEqual(config);
 }, 9000);
