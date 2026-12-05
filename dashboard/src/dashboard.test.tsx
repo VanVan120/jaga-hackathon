@@ -243,6 +243,23 @@ it('lays out three panes with large, high-contrast text for the laptop demo', ()
   page.stop();
 });
 
+it('emphasizes the Break it drawer control with the violet accent and bold white text', () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  const style = css.match(/\.break-drawer\s*>\s*summary\s*\{([^}]+)\}/)?.[1] ?? '';
+  expect(style).toMatch(/background:\s*var\(--accent\)/);
+  expect(style).toMatch(/color:\s*var\(--white\)/);
+  expect(style).toMatch(/font-weight:\s*(?:bold|[7-9]\d\d)\s*;/);
+});
+
+it('uses a compact outlined theme toggle with the header text colour', () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  const style = css.match(/\.theme-toggle\s*\{([^}]+)\}/)?.[1] ?? '';
+  expect(style).toMatch(/border:\s*1px solid currentColor/);
+  expect(style).toMatch(/background:\s*transparent/);
+  expect(style).toMatch(/color:\s*var\(--text\)/);
+  expect(style).toMatch(/font-size:\s*(?:0\.\d+|1)rem\s*;/);
+});
+
 it('uses the supplied Baiki marks, follows the laptop theme, and remembers the toggle', () => {
   const settings = new Map<string, string>();
   const storage = { getItem: (key: string) => settings.get(key) ?? null, setItem: (key: string, value: string) => { settings.set(key, value); } };

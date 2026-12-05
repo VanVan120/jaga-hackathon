@@ -1,10 +1,12 @@
 import {
   BREAK_PATHS, INCIDENT_STATUSES, JAGA_PATHS, JOURNEY_NAMES, type ApprovalDecision, type ApprovalRequest,
-  type IncidentStatus, type JourneyName, type LiveEvent, type OwnerLanguage, type Settings,
+  type DrillRequest, type IncidentStatus, type JourneyName, type LiveEvent, type OwnerLanguage, type Settings,
 } from '../../shared/src/contracts.ts';
+import { applyDetailsEvent, auditFromSnapshot, detailsFromSnapshot, emptyDetails, type DashboardDetails } from './dashboard-details.ts';
 import type { DashboardCommand, DemoFailurePath } from './demo.ts';
 import { subscribeToLiveEvents, type LiveFeed } from './live-events.ts';
 import { applyOwnerEvent, emptyOwner, markAnswered, ownerFromSnapshot, type OwnerState } from './owner-state.ts';
+import { nonnegativeNumber, record, textField, timestamp } from './record-fields.ts';
 
 export interface JourneyCheck {
   t: string;
@@ -24,14 +26,19 @@ export interface TimelineIncident {
   status: IncidentStatus;
   statusAt: number;
   human_needed?: boolean;
+  time_to_repair_s?: number;
   lines: TimelineLine[];
 }
+
+type DrillStatus = 'pending' | 'requested' | 'unavailable' | 'failed';
 
 export interface DashboardModel {
   connection: LiveFeed['connection'];
   journeys: Record<JourneyName, JourneyCheck[]>;
   incidents: TimelineIncident[];
-  runbookIds: string[];
+  details: DashboardDetails;
+  drillRequests: Partial<Record<string, DrillStatus>>;
+  reportLanguage: OwnerLanguage;
   sample: boolean;
   owner: OwnerState;
   providerDown: boolean;
@@ -84,22 +91,14 @@ export function emptyModel(): DashboardModel {
     connection: 'connecting',
     journeys: { menu: [], cart: [], checkout: [] },
     incidents: [],
-    runbookIds: [],
+    details: emptyDetails(),
+    drillRequests: {},
+    reportLanguage: 'en',
     sample: false,
     owner: emptyOwner(),
     providerDown: false,
     resetVersion: 0,
   };
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
-}
-
-function timestamp(value: unknown): value is string {
-  return typeof value === 'string' && Number.isFinite(Date.parse(value));
 }
 
 function isStatus(value: unknown): value is IncidentStatus {
@@ -110,8 +109,10 @@ export function incidentIsActive(incident: TimelineIncident): boolean {
   return incident.status !== 'resolved' && incident.status !== 'escalated';
 }
 
-function textField(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value : undefined;
+export function fixedAloneShare(model: DashboardModel): string {
+  const completed = model.incidents.filter((incident) => !incidentIsActive(incident));
+  const alone = completed.filter((incident) => incident.status === 'resolved' && incident.human_needed === false);
+  return completed.length ? `${Math.round(alone.length / completed.length * 100)}%` : '—';
 }
 
 function checked(t: unknown, ok: unknown): JourneyCheck[] {
@@ -140,12 +141,14 @@ function seededIncident(value: unknown): TimelineIncident[] {
       if (text) lines.push({ t: step.t, text, status, statusOnly: Boolean(status && !detail) });
     }
   }
+  const askedOwner = incident.status === 'awaiting_approval' || lines.some(({ status }) => status === 'awaiting_approval');
   return [{
     id: incident.id,
     opened_at: incident.opened_at,
     status: incident.status,
     statusAt,
-    human_needed: typeof incident.human_needed === 'boolean' ? incident.human_needed : undefined,
+    human_needed: askedOwner || (typeof incident.human_needed === 'boolean' ? incident.human_needed : undefined),
+    time_to_repair_s: nonnegativeNumber(incident.time_to_repair_s),
     lines: lines.sort(byTime),
   }];
 }
@@ -164,10 +167,7 @@ function fromSnapshot(value: unknown): DashboardModel {
     }).slice(-retainedChecks);
   }
   if (Array.isArray(snapshot?.incidents)) model.incidents = snapshot.incidents.flatMap(seededIncident);
-  if (Array.isArray(snapshot?.runbooks)) {
-    const ids = snapshot.runbooks.map((runbook) => textField(record(runbook)?.id));
-    model.runbookIds = [...new Set(ids.filter((id) => id !== undefined))];
-  }
+  model.details = detailsFromSnapshot(snapshot);
   model.owner = ownerFromSnapshot(snapshot?.owner_messages);
   return model;
 }
@@ -196,6 +196,7 @@ function resetDashboard(model: DashboardModel): DashboardModel {
     ...emptyModel(),
     connection: model.connection,
     owner: emptyOwner(model.owner.language),
+    reportLanguage: model.reportLanguage,
     pendingCommand: model.pendingCommand,
     resetVersion: model.resetVersion + 1,
   };
@@ -206,8 +207,10 @@ function applyEvent(model: DashboardModel, event: LiveEvent): DashboardModel {
   if (type === 'state.reset') {
     return payload.sample === true ? model : resetDashboard(model);
   }
-  if (payload.env === 'staging') return model;
   if (payload.sample === true) model = { ...model, sample: true };
+  const details = applyDetailsEvent(model.details, event);
+  if (details !== model.details) model = { ...model, details };
+  if (payload.env === 'staging') return model;
   const owner = applyOwnerEvent(model.owner, event);
   if (owner !== model.owner) model = { ...model, owner };
 
@@ -219,11 +222,6 @@ function applyEvent(model: DashboardModel, event: LiveEvent): DashboardModel {
     const checks = [...previous, { t, ok: payload.ok }].sort(byTime);
     return { ...model, journeys: { ...model.journeys, [journey]: checks.slice(-retainedChecks) } };
   }
-  if (type === 'runbook.created') {
-    const id = textField(payload.runbook_id) ?? textField(record(payload.runbook)?.id);
-    return id && !model.runbookIds.includes(id) ? { ...model, runbookIds: [...model.runbookIds, id] } : model;
-  }
-
   const incident = record(payload.incident);
   const id = textField(payload.incident_id) ?? textField(incident?.id) ?? textField(payload.id);
   if (!id || !timestamp(t) || incident?.env === 'staging') return model;
@@ -231,6 +229,7 @@ function applyEvent(model: DashboardModel, event: LiveEvent): DashboardModel {
   const existing = model.incidents.find((item) => item.id === id);
   const reportedHumanNeeded = incident?.human_needed ?? payload.human_needed;
   const humanNeeded = typeof reportedHumanNeeded === 'boolean' ? reportedHumanNeeded : undefined;
+  const repairSeconds = nonnegativeNumber(incident?.time_to_repair_s ?? payload.time_to_repair_s);
   if (type === 'incident.opened') {
     if (existing && (payload.sample !== true || existing.opened_at === t)) return model;
     return withIncident(model, {
@@ -255,12 +254,14 @@ function applyEvent(model: DashboardModel, event: LiveEvent): DashboardModel {
   const reportedStatus = payloadStatus ?? eventStatus;
   const currentStatus = older ? undefined : reportedStatus;
   const newHumanNeeded = type === 'approval.decided' ? true : older ? undefined : humanNeeded;
+  const newRepairSeconds = type === 'incident.resolved' && !older ? repairSeconds : undefined;
   const detail = textField(payload.detail) ?? textField(payload.reason);
   return withIncident(model, {
     ...existing,
     status: currentStatus ?? existing.status,
     statusAt: currentStatus ? eventTime : existing.statusAt,
     human_needed: newHumanNeeded ?? existing.human_needed,
+    time_to_repair_s: newRepairSeconds ?? existing.time_to_repair_s,
     lines: mergeLine(existing.lines, {
       t, text: detail ?? fallback, status: stepStatus, statusOnly: Boolean(stepStatus && !detail),
     }),
@@ -273,6 +274,7 @@ export function createDashboardSession(onChange: (model: DashboardModel) => void
   let lastSequence = 0;
   const request = new AbortController();
   const lifetime = new AbortController();
+  let auditRequest: AbortController | undefined;
   const unsubscribe = subscribeToLiveEvents(({ connection, events }) => {
     model = { ...model, connection };
     const latest = events[0];
@@ -294,6 +296,8 @@ export function createDashboardSession(onChange: (model: DashboardModel) => void
       initial.pendingCommand = model.pendingCommand;
       initial.commandError = model.commandError;
       initial.providerDown = model.providerDown;
+      initial.reportLanguage = model.reportLanguage;
+      initial.drillRequests = model.drillRequests;
       initial.owner = { ...initial.owner, language: model.owner.language, answered: model.owner.answered };
       model = (pendingEvents ?? []).reduce(applyEvent, initial);
       onChange(model);
@@ -328,6 +332,7 @@ export function createDashboardSession(onChange: (model: DashboardModel) => void
   return {
     stop() {
       request.abort();
+      auditRequest?.abort();
       lifetime.abort();
       unsubscribe();
     },
@@ -336,6 +341,51 @@ export function createDashboardSession(onChange: (model: DashboardModel) => void
       await post('language', JAGA_PATHS.settings, (current) => ({
         ...current, owner: { ...current.owner, language },
       }), { language });
+    },
+    selectReportLanguage(language: OwnerLanguage) {
+      if (lifetime.signal.aborted || model.reportLanguage === language) return;
+      model = { ...model, reportLanguage: language };
+      onChange(model);
+    },
+    async refreshAudit() {
+      if (lifetime.signal.aborted) return;
+      auditRequest?.abort();
+      auditRequest = new AbortController();
+      const reset = model.resetVersion;
+      const signal = AbortSignal.any([auditRequest.signal, AbortSignal.timeout(5_000)]);
+      try {
+        const response = await fetch(JAGA_PATHS.state, { signal });
+        if (!response.ok) return;
+        const snapshot = record(await response.json());
+        if (signal.aborted || model.resetVersion !== reset || !Array.isArray(snapshot?.audit)) return;
+        model = { ...model, details: { ...model.details, audit: auditFromSnapshot(snapshot) } };
+        onChange(model);
+      } catch {
+        // Keep the last audit entries when the shop monitor is unavailable.
+      }
+    },
+    async runDrill(id: string) {
+      if (lifetime.signal.aborted || model.drillRequests[id] === 'pending'
+          || !model.details.runbooks.some((runbook) => runbook.id === id)) return;
+      const reset = model.resetVersion;
+      function show(status: DrillStatus) {
+        model = { ...model, drillRequests: { ...model.drillRequests, [id]: status } };
+        onChange(model);
+      }
+      const body: DrillRequest = { runbook_id: id };
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5_000)]);
+      show('pending');
+      let status: DrillStatus = 'failed';
+      try {
+        const response = await fetch(JAGA_PATHS.drills, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+        });
+        if (response.ok) status = 'requested';
+        else if (response.status === 501) status = 'unavailable';
+      } catch {
+        // The request stays available after a timeout or connection error.
+      }
+      if (!lifetime.signal.aborted && model.resetVersion === reset) show(status);
     },
     async answerApproval(id: string, decision: ApprovalDecision) {
       if (!model.owner.approvals.some((approval) => approval.id === id)) return;
