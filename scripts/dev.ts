@@ -14,7 +14,6 @@ const serverArgs = [
 ];
 
 const services = [
-  { name: 'patient', args: serverArgs },
   { name: 'world', args: serverArgs },
   { name: 'jaga', args: serverArgs },
   { name: 'dashboard', args: [vite] },
@@ -26,7 +25,10 @@ function stop(code: number): void {
   if (stopping) return;
   stopping = true;
   process.exitCode = code;
-  for (const child of children) child.kill('SIGTERM');
+  for (const child of children) {
+    if (child.connected) child.send('stop', () => {});
+    else child.kill('SIGTERM');
+  }
   setTimeout(() => {
     for (const child of children) child.kill('SIGKILL');
   }, 2000).unref();
@@ -38,7 +40,7 @@ process.once('SIGTERM', () => stop(143));
 for (const { name, args } of services) {
   const child = spawn(process.execPath, args, {
     cwd: join(root, name),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: name === 'world' ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
   children.add(child);
