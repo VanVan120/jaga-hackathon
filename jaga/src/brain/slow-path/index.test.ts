@@ -122,7 +122,8 @@ function setup(problem: Problem, responses: unknown[] = [{ answer: answer(proble
 
 it.each(problems)('uses the recorded $action answer and verifies recovered journeys only after B4 approval', async problem => {
   vi.useFakeTimers();
-  const f = setup(problem);
+  // This fixture simulates production repairs and does not replay faults in staging.
+  const f = setup(problem, undefined, () => {});
   await vi.advanceTimersByTimeAsync(6_000);
   await until(() => !!f.find('approval.requested'));
   expect(f.find('approval.requested')?.payload).toMatchObject({ action: problem.action, action_params: problem.params, level: 'ask' });

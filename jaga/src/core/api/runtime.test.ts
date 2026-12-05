@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { JAGA_PATHS, PLATFORM_PATHS, PORTS, SHOP_PATHS } from '../../../../shared/src/contracts.ts';
+import { JAGA_PATHS, PLATFORM_PATHS, PORTS, SHOP_PATHS, platformPath } from '../../../../shared/src/contracts.ts';
 import type { Environment, JagaState, LiveEvent, Runbook } from '../../../../shared/src/contracts.ts';
 import { createJagaRuntime } from './runtime.ts';
 
@@ -241,6 +241,72 @@ it('restores incidents and runbooks from state/ after a fresh runtime starts', a
   stopWatching.push(restarted.startWatching());
   await vi.advanceTimersByTimeAsync(6_000);
   expect((await snapshot(restarted)).incidents).toHaveLength(1);
+});
+
+it('starts two staging drills through the injected transport after a real runbook is created', async () => {
+  const shop = shopTransport();
+  const replay = platformPath('config', 'staging');
+  const reset = platformPath('drill_reset', 'staging');
+  const writes: string[] = [];
+  const runtime = startRuntime(async (input, options) => {
+    const url = new URL(String(input));
+    if (url.port !== String(PORTS.world)) return shop.transport(input, options);
+    writes.push(url.pathname);
+    return new Response(null, { status: url.pathname === reset ? 204 : 503 });
+  });
+  const drills: LiveEvent[] = [];
+  const unsubscribe = runtime.subscribe(event => {
+    if (event.type === 'drill.started' || event.type === 'drill.finished') drills.push(event);
+  });
+  const book = { ...runbook, recreate: { config: { DB_PATH: 'missing.db' } } };
+  runtime.state.saveRunbook(book);
+  const created: LiveEvent = {
+    type: 'runbook.created', t: new Date().toISOString(), payload: { runbook_id: book.id },
+  };
+
+  try {
+    runtime.events.publish({ ...created, payload: { ...created.payload, sample: true } });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(writes).toEqual([]);
+
+    runtime.events.publish(created);
+    expect(drills).toEqual([]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(writes).toEqual([replay, reset, replay, reset]);
+    expect(drills.map(({ type, payload }) => [type, payload.runbook_id, payload.env])).toEqual([
+      ['drill.started', book.id, 'staging'],
+      ['drill.finished', book.id, 'staging'],
+      ['drill.started', book.id, 'staging'],
+      ['drill.finished', book.id, 'staging'],
+    ]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+it('uses the supplied drill starter after the synchronous runbook update', async () => {
+  const startDrillsForRunbook = vi.fn();
+  const shop = shopTransport();
+  const runtime = createJagaRuntime(opsDirectory, shop.transport, { command: false, startDrillsForRunbook });
+  const drills: LiveEvent[] = [];
+  const unsubscribe = runtime.subscribe(event => {
+    if (event.type === 'drill.started' || event.type === 'drill.finished') drills.push(event);
+  });
+  runtime.state.saveRunbook(runbook);
+
+  try {
+    runtime.events.publish({
+      type: 'runbook.created', t: new Date().toISOString(), payload: { runbook_id: runbook.id },
+    });
+    const updated = { ...runbook, successes_in_a_row: 1, real_successes: 1 };
+    runtime.state.saveRunbook(updated);
+    expect(startDrillsForRunbook).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(startDrillsForRunbook).toHaveBeenCalledExactlyOnceWith(updated);
+    expect(drills).toEqual([]);
+  } finally {
+    unsubscribe();
+  }
 });
 
 it('streams actual journey and incident events, replacing those samples only', async () => {
