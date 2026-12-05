@@ -1,11 +1,11 @@
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   BREAK_PATHS, HOST, SHOP_PATHS, platformPath,
-  type CartResponse, type CheckoutResponse, type Environment, type MenuItem, type PlatformConfig, type ShopLog,
+  type CartResponse, type CheckoutResponse, type Environment, type MenuItem, type PlatformConfig, type PlatformDependencies, type ShopLog,
 } from '../../../shared/src/contracts.ts';
 import { handleWorld } from '../http.ts';
 import { installPlatform, startPlatform } from '../platform/index.ts';
@@ -106,6 +106,8 @@ it.each([
     detail: { key, value: broken.values[key], previous_value: before.values[key],
       previous_version: before.version, version: broken.version, restarted: true },
   })]);
+  const dependencies = await read<PlatformDependencies>(base + platformPath('dependencies', 'prod'));
+  expect(dependencies).toMatchObject({ database: { status: 'up' }, payment_provider: { status: 'up' } });
   const logs = await read<ShopLog[]>(base + platformPath('logs', 'prod'));
   expect(logs).toContainEqual(expect.objectContaining({ route: SHOP_PATHS.checkout, status: failure }));
   expect(JSON.stringify({ broken, changes, logs })).not.toMatch(/bad[-_ ]config|\/chaos\b/i);
@@ -114,6 +116,19 @@ it.each([
   expect(await read<PlatformConfig>(config)).toEqual(before);
   expect((await shopCheckout('prod')).status).toBe(200);
   expect(await read(platform!.shopUrl('prod') + SHOP_PATHS.orders)).toContainEqual(firstOrder);
+});
+
+it('reports a corrupt orders database as down even when a different configured path works', async () => {
+  expect((await shopCheckout('prod')).status).toBe(200);
+  const changed = await post(base + platformPath('config', 'prod'), { key: 'DB_PATH', value: 'alternate.sqlite' });
+  expect(changed.status).toBe(200);
+  expect((await shopCheckout('prod')).status).toBe(200);
+
+  await writeFile(join(runtime, 'prod', 'data', 'orders.sqlite'), 'invalid SQLite file');
+  const live = await read<PlatformDependencies>(base + platformPath('dependencies', 'prod'));
+  const staging = await read<PlatformDependencies>(base + platformPath('dependencies', 'staging'));
+  expect(live.database.status).toBe('down');
+  expect(staging.database.status).toBe('up');
 });
 
 it('uses a database setting when the live shop is accepting pay at pickup', async () => {

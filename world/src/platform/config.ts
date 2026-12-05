@@ -8,12 +8,16 @@ import { fileInfo, inside, isSecretKey, megabyte, ownFile, PlatformError, redact
 
 const flagsAndSettings = new Set<string>([...SHOP_SETTINGS, ...FEATURE_FLAGS]);
 
+export function ordersDatabasePath(data: string): string {
+  return join(data, 'orders.sqlite');
+}
+
 export function initialConfig(data: string, paymentPort: number, secret: string | undefined): PlatformConfig {
   return {
     version: 1,
     values: {
       PAYMENT_URL: `http://${HOST}:${paymentPort}`,
-      DB_PATH: join(data, 'orders.sqlite'),
+      DB_PATH: ordersDatabasePath(data),
       DATA_DIR: data,
       QUOTA_MB: DEFAULT_QUOTA_MB,
       LOG_LEVEL: 'info',
@@ -34,7 +38,7 @@ export function configEnv(config: PlatformConfig): NodeJS.ProcessEnv {
     .map(([key, value]) => [key, value === null ? undefined : String(value)]));
 }
 
-async function validateDataPath(data: string, target: string): Promise<void> {
+export async function validateDataPath(data: string, target: string): Promise<void> {
   if (!inside(data, target) || relative(data, target) === '') {
     throw new PlatformError(400, 'Database paths must stay inside the shop data folder.');
   }

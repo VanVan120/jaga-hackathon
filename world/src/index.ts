@@ -1,11 +1,13 @@
 import { createServer } from 'node:http';
 import { ENVIRONMENTS, HOST, PORTS } from '../../shared/src/contracts.ts';
 import { startTraffic } from '../../patient/src/traffic.ts';
+import { installBreakPanel } from './chaos/index.ts';
 import { handleWorld } from './http.ts';
 import { installPlatform, startPlatform } from './platform/index.ts';
 
 const platform = await startPlatform();
 installPlatform(platform.handle);
+installBreakPanel(platform.liveControls);
 const server = createServer(handleWorld);
 try {
   await new Promise<void>((resolve, reject) => server.once('error', reject).listen(PORTS.world, HOST, resolve));

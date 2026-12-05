@@ -17,6 +17,11 @@ interface PlatformOptions {
   paymentSecret?: string;
 }
 
+export interface LiveShopControls {
+  fillDisk(): Promise<void>;
+  setPayment(up: boolean): Promise<void>;
+}
+
 type ShopEnvironment = Awaited<ReturnType<typeof startEnvironment>>;
 type Endpoint = Exclude<keyof typeof PLATFORM_PATHS, 'reset'>;
 type Operation = { env: Environment; endpoint: Endpoint };
@@ -141,6 +146,19 @@ export async function startPlatform(options: PlatformOptions = {}) {
     return next;
   }
 
+  function runLiveOperation(run: (shop: ShopEnvironment) => Promise<unknown>): Promise<void> {
+    return queue(async () => {
+      const shop = environments.prod;
+      await shop.ensureDirectories();
+      await run(shop);
+    });
+  }
+
+  const liveControls: LiveShopControls = {
+    fillDisk: () => runLiveOperation((shop) => shop.fillDisk('developer')),
+    setPayment: (up) => runLiveOperation((shop) => shop.setPayment(up, 'developer')),
+  };
+
   const handle: RequestListener = async (request, response) => {
     try {
       if (closing) return json(response, 503, { error: 'The platform is stopping.' });
@@ -194,6 +212,7 @@ export async function startPlatform(options: PlatformOptions = {}) {
 
   return {
     handle,
+    liveControls,
     shopUrl: (env: Environment) => environments[env].shopUrl(),
     paymentUrl: (env: Environment) => environments[env].paymentUrl(),
     async close(): Promise<void> {
