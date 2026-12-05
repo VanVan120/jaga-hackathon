@@ -1,6 +1,8 @@
 import React from 'react';
 import { JOURNEY_NAMES } from '../../shared/src/contracts.ts';
-import { incidentIsActive, incidentStatusLabels, type DashboardModel, type TimelineIncident } from './dashboard-state.ts';
+import { incidentIsActive, incidentStatusLabels, type DashboardModel, type DashboardSession, type TimelineIncident } from './dashboard-state.ts';
+import { DemoControls } from './demo-controls.tsx';
+import { OwnerPhone } from './owner-phone.tsx';
 import type { Theme } from './theme.ts';
 
 const journeyLabels = { menu: 'Menu', cart: 'Cart', checkout: 'Checkout' };
@@ -23,7 +25,7 @@ function shopStatus(model: DashboardModel, incident: TimelineIncident | undefine
   return ['waiting', 'Waiting for shop checks'];
 }
 
-function Header({ model, incident, theme, onThemeChange }: ViewProps & { incident?: TimelineIncident }) {
+function Header({ model, incident, theme, onThemeChange, commands }: ViewProps & { incident?: TimelineIncident }) {
   const [state, label] = shopStatus(model, incident);
   const completed = model.incidents.filter((item) => !incidentIsActive(item));
   const automaticRepairs = completed.filter((item) => item.status === 'resolved' && item.human_needed === false);
@@ -48,6 +50,7 @@ function Header({ model, incident, theme, onThemeChange }: ViewProps & { inciden
         <button className="theme-toggle" type="button" onClick={() => onThemeChange(nextTheme)}>
           {`Switch to ${nextTheme} mode`}
         </button>
+        <DemoControls key={model.resetVersion} model={model} commands={commands} />
       </div>
     </header>
   );
@@ -150,22 +153,20 @@ interface ViewProps {
   model: DashboardModel;
   theme: Theme;
   onThemeChange: (theme: Theme) => void;
+  commands?: DashboardSession;
 }
 
-export function DashboardView({ model, theme, onThemeChange }: ViewProps) {
+export function DashboardView({ model, theme, onThemeChange, commands }: ViewProps) {
   const incident = currentIncident(model);
   return (
     <>
-      <Header model={model} incident={incident} theme={theme} onThemeChange={onThemeChange} />
+      <Header model={model} incident={incident} theme={theme} onThemeChange={onThemeChange} commands={commands} />
       <main>
         {model.sample && <p className="sample-notice">Showing sample events</p>}
         <div className="panes">
           <ShopPane model={model} />
           <IncidentPane incident={incident} />
-          <aside className="pane" aria-labelledby="owner-title">
-            <h2 className="pane-title" id="owner-title">Owner’s phone</h2>
-            <p className="empty">Owner messages will appear here.</p>
-          </aside>
+          <OwnerPhone model={model} commands={commands} />
         </div>
       </main>
     </>

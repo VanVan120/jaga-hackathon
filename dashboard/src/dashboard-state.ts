@@ -1,5 +1,10 @@
-import { INCIDENT_STATUSES, JAGA_PATHS, JOURNEY_NAMES, type IncidentStatus, type JourneyName, type LiveEvent } from '../../shared/src/contracts.ts';
+import {
+  BREAK_PATHS, INCIDENT_STATUSES, JAGA_PATHS, JOURNEY_NAMES, type ApprovalDecision, type ApprovalRequest,
+  type IncidentStatus, type JourneyName, type LiveEvent, type OwnerLanguage, type Settings,
+} from '../../shared/src/contracts.ts';
+import type { DashboardCommand, DemoFailurePath } from './demo.ts';
 import { subscribeToLiveEvents, type LiveFeed } from './live-events.ts';
+import { applyOwnerEvent, emptyOwner, markAnswered, ownerFromSnapshot, type OwnerState } from './owner-state.ts';
 
 export interface JourneyCheck {
   t: string;
@@ -28,9 +33,20 @@ export interface DashboardModel {
   incidents: TimelineIncident[];
   runbookIds: string[];
   sample: boolean;
+  owner: OwnerState;
+  providerDown: boolean;
+  pendingCommand?: DashboardCommand;
+  commandError?: DashboardCommand;
+  resetVersion: number;
 }
 
 const retainedChecks = 180;
+const commandTimeoutMs: Record<DashboardCommand, number> = {
+  language: 5_000,
+  decision: 60_000,
+  break: 10_000,
+  reset: 5_000,
+};
 export const incidentStatusLabels: Record<IncidentStatus, string> = {
   open: 'Detected',
   investigating: 'Investigating',
@@ -70,6 +86,9 @@ export function emptyModel(): DashboardModel {
     incidents: [],
     runbookIds: [],
     sample: false,
+    owner: emptyOwner(),
+    providerDown: false,
+    resetVersion: 0,
   };
 }
 
@@ -149,6 +168,7 @@ function fromSnapshot(value: unknown): DashboardModel {
     const ids = snapshot.runbooks.map((runbook) => textField(record(runbook)?.id));
     model.runbookIds = [...new Set(ids.filter((id) => id !== undefined))];
   }
+  model.owner = ownerFromSnapshot(snapshot?.owner_messages);
   return model;
 }
 
@@ -171,13 +191,25 @@ function mergeLine(lines: TimelineLine[], next: TimelineLine): TimelineLine[] {
   return [...lines, next].sort(byTime);
 }
 
+function resetDashboard(model: DashboardModel): DashboardModel {
+  return {
+    ...emptyModel(),
+    connection: model.connection,
+    owner: emptyOwner(model.owner.language),
+    pendingCommand: model.pendingCommand,
+    resetVersion: model.resetVersion + 1,
+  };
+}
+
 function applyEvent(model: DashboardModel, event: LiveEvent): DashboardModel {
   const { payload, t, type } = event;
   if (type === 'state.reset') {
-    return payload.sample === true ? model : { ...emptyModel(), connection: model.connection };
+    return payload.sample === true ? model : resetDashboard(model);
   }
   if (payload.env === 'staging') return model;
   if (payload.sample === true) model = { ...model, sample: true };
+  const owner = applyOwnerEvent(model.owner, event);
+  if (owner !== model.owner) model = { ...model, owner };
 
   if (type === 'journey.sample') {
     const journey = JOURNEY_NAMES.find((name) => name === payload.journey);
@@ -235,11 +267,12 @@ function applyEvent(model: DashboardModel, event: LiveEvent): DashboardModel {
   });
 }
 
-export function subscribeToDashboard(onChange: (model: DashboardModel) => void): () => void {
+export function createDashboardSession(onChange: (model: DashboardModel) => void) {
   let model = emptyModel();
   let pendingEvents: LiveEvent[] | undefined = [];
   let lastSequence = 0;
   const request = new AbortController();
+  const lifetime = new AbortController();
   const unsubscribe = subscribeToLiveEvents(({ connection, events }) => {
     model = { ...model, connection };
     const latest = events[0];
@@ -247,6 +280,7 @@ export function subscribeToDashboard(onChange: (model: DashboardModel) => void):
       lastSequence = latest.sequence;
       pendingEvents?.push(latest.event);
       model = applyEvent(model, latest.event);
+      if (latest.event.type === 'state.reset' && latest.event.payload.sample !== true) request.abort();
     }
     onChange(model);
   });
@@ -255,15 +289,82 @@ export function subscribeToDashboard(onChange: (model: DashboardModel) => void):
     .then((response) => response.ok ? response.json() : undefined)
     .then((snapshot: unknown) => {
       if (request.signal.aborted || snapshot === undefined) return;
-      const initial = { ...fromSnapshot(snapshot), connection: model.connection };
+      const initial = fromSnapshot(snapshot);
+      initial.connection = model.connection;
+      initial.pendingCommand = model.pendingCommand;
+      initial.commandError = model.commandError;
+      initial.providerDown = model.providerDown;
+      initial.owner = { ...initial.owner, language: model.owner.language, answered: model.owner.answered };
       model = (pendingEvents ?? []).reduce(applyEvent, initial);
       onChange(model);
     })
     .catch(() => { /* The stream can still populate the dashboard. */ })
     .finally(() => { pendingEvents = undefined; });
 
-  return () => {
-    request.abort();
-    unsubscribe();
+  async function post(
+    command: DashboardCommand, path: string, updated: (current: DashboardModel) => DashboardModel,
+    body?: ApprovalRequest | Pick<Settings, 'language'>,
+    confirmedByStream?: (current: DashboardModel) => boolean,
+  ) {
+    if (lifetime.signal.aborted || model.pendingCommand) return;
+    model = { ...model, pendingCommand: command, commandError: undefined };
+    onChange(model);
+    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(commandTimeoutMs[command])]);
+    try {
+      const response = await fetch(path, {
+        method: 'POST', signal,
+        ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!lifetime.signal.aborted) model = updated(model);
+    } catch {
+      if (!confirmedByStream?.(model)) model = { ...model, commandError: command };
+    } finally {
+      model = { ...model, pendingCommand: undefined };
+      if (!lifetime.signal.aborted) onChange(model);
+    }
+  }
+
+  return {
+    stop() {
+      request.abort();
+      lifetime.abort();
+      unsubscribe();
+    },
+    async selectLanguage(language: OwnerLanguage) {
+      if (language === model.owner.language) return;
+      await post('language', JAGA_PATHS.settings, (current) => ({
+        ...current, owner: { ...current.owner, language },
+      }), { language });
+    },
+    async answerApproval(id: string, decision: ApprovalDecision) {
+      if (!model.owner.approvals.some((approval) => approval.id === id)) return;
+      const path = JAGA_PATHS.approval.replace(':id', encodeURIComponent(id));
+      await post('decision', path, (current) => ({ ...current, owner: markAnswered(current.owner, id) }),
+        { decision }, (current) => current.owner.answered.includes(id));
+    },
+    async breakShop(path: DemoFailurePath) {
+      const previousReset = model.resetVersion;
+      await post('break', path, (current) => {
+        if (current.resetVersion !== previousReset) return current;
+        if (path === BREAK_PATHS.provider_down) return { ...current, providerDown: true };
+        if (path === BREAK_PATHS.provider_up) return { ...current, providerDown: false };
+        return current;
+      });
+    },
+    async resetDemo(confirm = () => window.confirm('Reset the demo?')) {
+      if (model.pendingCommand || lifetime.signal.aborted || !confirm()) return;
+      const previousReset = model.resetVersion;
+      await post('reset', JAGA_PATHS.reset, (current) => {
+        request.abort();
+        return current.resetVersion === previousReset ? resetDashboard(current) : current;
+      }, undefined, (current) => current.resetVersion !== previousReset);
+    },
   };
+}
+
+export type DashboardSession = ReturnType<typeof createDashboardSession>;
+
+export function subscribeToDashboard(onChange: (model: DashboardModel) => void): () => void {
+  return createDashboardSession(onChange).stop;
 }
