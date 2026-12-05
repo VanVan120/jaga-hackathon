@@ -1,15 +1,16 @@
 import {
   DEPENDENCY_NAMES, JOURNEY_NAMES, SECRET_KEY_PARTS, SECRET_MASK, SIGNATURE_CHANGE_MINUTES, type PlatformChange, type PlatformConfig,
 } from '../../../../shared/src/contracts.ts';
-import { evidenceRedactor } from './redaction.ts';
+import { evidenceRedactor, maskPersonalText } from './redaction.ts';
 import type { JourneySample } from '../watcher/journeys.ts';
 
 const emptyConfig: PlatformConfig = { version: 0, values: {} };
 
 const secretAssignment = new RegExp(String.raw`(?:${SECRET_KEY_PARTS.join('|')})["'\w.-]*\s*(?:\]\s*)?[:=]`, 'i');
 const quotedAssignment = /"([^"\r\n]*)"\s*(?:\]\s*)?[:=]|'([^'\r\n]*)'\s*(?:\]\s*)?[:=]/g;
+const groupedErrorPrefix = /^first_seen=\S+ count=\d+ /;
 
-export function maskLine(line: string) {
+export function maskSecretLine(line: string) {
   // Grouped error messages can contain another layer of JSON escaping.
   const decoded = line.replace(/\\+u([a-f0-9]{4})/gi, (_, hex: string) =>
     String.fromCharCode(Number.parseInt(hex, 16))).replace(/\\+(["'])/g, '$1');
@@ -21,14 +22,32 @@ export function maskLine(line: string) {
   return line;
 }
 
+export function maskLine(line: string) {
+  const secretMasked = maskSecretLine(line);
+  if (secretMasked !== line) return secretMasked;
+  // Older evidence stores the error as JSON after the timestamp, count and route.
+  if (!groupedErrorPrefix.test(line) || !line.endsWith('"')) return line;
+  // Skip the final quote. Quotes inside the JSON string have a preceding backslash.
+  const bodyStart = line.lastIndexOf(' "', line.length - 3) + 1;
+  if (!bodyStart) return line;
+  try {
+    const message: string = JSON.parse(line.slice(bodyStart));
+    const masked = maskPersonalText(message);
+    return masked === message ? line : line.slice(0, bodyStart) + JSON.stringify(masked);
+  } catch {
+    return line;
+  }
+}
+
 function json(text: string | undefined) {
-  try { return JSON.parse(text ?? '', (_key, value: unknown) => typeof value === 'string' ? maskLine(value) : value); } catch { return undefined; }
+  try { return JSON.parse(text ?? '', (_key, value: unknown) => typeof value === 'string' ? maskSecretLine(value) : value); } catch { return undefined; }
 }
 
 export function journeyView(text: string | undefined, errors: string | undefined) {
   const data = json(text);
   if (!data || !JOURNEY_NAMES.every(name => Array.isArray(data[name]))) return;
   const mask = evidenceRedactor(emptyConfig, [], data);
+  const record = (sample: JourneySample) => JSON.stringify(mask.value(sample, 'error'));
   const all: JourneySample[] = [];
   const streaks = [];
   const passing = [];
@@ -43,7 +62,7 @@ export function journeyView(text: string | undefined, errors: string | undefined
     else if (samples.length) passing.push(name);
   }
   if (!streaks.length) {
-    const records = all.sort((a, b) => Date.parse(b.t) - Date.parse(a.t)).map(sample => JSON.stringify(mask.value(sample)));
+    const records = all.sort((a, b) => Date.parse(b.t) - Date.parse(a.t)).map(record);
     return {contents: ['Failing journeys: none recorded', ...records].join('\n'), firstError: NaN,
       firstFailure: NaN, lastHealthy: NaN, digest: ['No current failures recorded.']};
   }
@@ -54,16 +73,20 @@ export function journeyView(text: string | undefined, errors: string | undefined
   const times = [...(errors ?? '').matchAll(/^first_seen=(\S+)/gm)].map(match => Date.parse(match[1]));
   const firstError = Math.min(first, ...times.filter(time => time > lastHealthy));
   const newest = all.sort((a,b) => Date.parse(b.t) - Date.parse(a.t));
-  const digest = streaks.map(({name, failures, healthy}) => JSON.stringify({
-    journey: name, first_failure: failures[0].t, latest_failure: failures.at(-1)!.t,
-    error: mask.value(failures.at(-1)!.error), ...(healthy && {last_healthy: healthy.t}),
-  }));
+  const digest = streaks.map(({name, failures, healthy}) => {
+    const latest = failures.at(-1)!;
+    return JSON.stringify({
+      journey: name, first_failure: failures[0].t, latest_failure: latest.t,
+      error: typeof latest.error === 'string' ? mask.freeText(latest.error) : mask.value(latest.error),
+      ...(healthy && {last_healthy: healthy.t}),
+    });
+  });
   const lines = [
     'Failing journeys: ' + streaks.map(s => s.name + ' (' + s.failures.length + ' consecutive failures)').join(', '),
     ...(passing.length ? ['Passing journeys: ' + passing.join(', ')] : []),
     'First error: ' + new Date(firstError).toISOString(),
     ...streaks.filter(s => s.healthy).map(s => 'Last healthy ' + s.name + ': ' + new Date(s.healthy!.t).toISOString()),
-    ...newest.map(sample => JSON.stringify(mask.value(sample))),
+    ...newest.map(record),
   ];
   return { contents: lines.join('\n'), firstError, firstFailure: first, lastHealthy, digest };
 }

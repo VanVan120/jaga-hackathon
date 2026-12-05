@@ -62,24 +62,28 @@ export function computeSignature(
   };
 }
 
-export function groupedErrors(logs: ShopLog[], redact: (text: string) => string) {
+export function groupedErrors(logs: ShopLog[], redact: (text: string) => string, redactMessage = redact) {
   return groupMessages(logs.filter(isError).map((log) => ({
     t: log.t, route: log.route, message: log.err || log.msg,
-  })), redact);
+  })), redact, redactMessage);
 }
 
-export function journeyErrors(journeys: ReturnType<typeof observedJourneys>, failedAt: number, redact: (s: string) => string) {
+export function journeyErrors(
+  journeys: ReturnType<typeof observedJourneys>, failedAt: number, redact: (s: string) => string, redactMessage = redact,
+) {
   const failures = Object.values(journeys).flat().filter((sample) => !sample.ok && Date.parse(sample.t) >= failedAt);
   return groupMessages(failures.map((sample) => ({
     t: sample.t, route: sample.journey + ' journey', message: sample.error ?? 'Journey failed',
-  })), redact);
+  })), redact, redactMessage);
 }
 
-function groupMessages(entries: {t: string; route: string; message: string}[], redact: (s: string) => string) {
+function groupMessages(
+  entries: {t: string; route: string; message: string}[], redact: (s: string) => string, redactMessage: (s: string) => string,
+) {
   const groups = new Map<string, { first: string; latest: string; count: number }>();
   for (const log of entries) {
     const route = redact(log.route).replace(/[\r\n]+/g, ' ');
-    const key = `${route} ${JSON.stringify(redact(log.message))}`;
+    const key = `${route} ${JSON.stringify(redactMessage(log.message))}`;
     const existing = groups.get(key);
     if (existing) {
       existing.count++;

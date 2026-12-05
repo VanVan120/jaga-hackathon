@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Incident } from '../../../../shared/src/contracts.ts';
 import type { createJagaRuntime } from '../api/runtime.ts';
 import { actions, asJson, configDiff, evidenceReadme, recoverEvidenceSignature, runbooksIndex, writeEvidence } from './files.ts';
-import { maskLine } from './prompt-views.ts';
+import { maskSecretLine } from './prompt-views.ts';
 import { platformEvidence } from './platform.ts';
 import { evidenceRedactor } from './redaction.ts';
 import {
@@ -69,11 +69,12 @@ export function attachEvidenceCollector(
       stage = 'preparing and writing the evidence files';
       const signature = computeSignature(related, resources, dependencies);
       const mask = evidenceRedactor(config, changes, journeys, logs, resources, dependencies, state.runbooks, releaseDiff);
-      const redactLine = (line: string) => mask.text(maskLine(line));
+      const redactLine = (line: string) => mask.text(maskSecretLine(line));
+      const redactMessage = (message: string) => mask.freeText(maskSecretLine(message));
       writeEvidence(opsDirectory, id, {
         'README.md': evidenceReadme(signature),
-        'journeys.json': asJson(mask.value(journeys)),
-        'errors.txt': groupedErrors(logs, redactLine) || journeyErrors(journeys, failedAt, redactLine),
+        'journeys.json': asJson(mask.value(journeys, 'error')),
+        'errors.txt': groupedErrors(logs, redactLine, redactMessage) || journeyErrors(journeys, failedAt, redactLine, redactMessage),
         'changes.json': asJson(mask.value(changes)),
         ...(releaseDiff === undefined ? {} : { 'release_diff.patch': releaseDiff.split('\n').map(redactLine).join('\n') }),
         'config_diff.txt': configDiff(config, changes, mask),
