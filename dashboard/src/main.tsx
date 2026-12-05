@@ -7,6 +7,7 @@ import './styles.css';
 import './incident-banner.css';
 import './change-view.css';
 import './motion.css';
+import './motion-strong.css';
 
 function Dashboard() {
   const [model, setModel] = useState(emptyModel);

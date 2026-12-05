@@ -97,7 +97,11 @@
         && row.incident_id === newest.incident_id && row.approval_id);
       if (proposal) lastDecision = decisions.get(proposal.approval_id) || answeredHere.get(proposal.approval_id) || null;
     }
-    return { pending, messages, newest, lastDecision };
+    const asked = new Set(audit
+      .filter((row) => row && row.type === 'proposal' && row.level === 'ask' && row.approval_id)
+      .map((row) => row.incident_id));
+    const shop = [...incidents.values()].filter((incident) => incident.env === 'prod');
+    return { pending, messages, newest, lastDecision, shop, asked };
   }
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -109,7 +113,7 @@
   let languageChosen = false;
   let snapshot = null;
   let connected = false;
-  let view = { pending: null, messages: [], newest: null, lastDecision: null };
+  let view = { pending: null, messages: [], newest: null, lastDecision: null, shop: [], asked: new Set() };
   let sending = false;
   let failed = false;
   let dismissed = '';
@@ -218,16 +222,48 @@
       + '<p>Inventory Sync · Routine retry allowed by the Constitution. The follow-up check passed.</p></article>';
   }
 
+  // Replaces the first, sample row of the prototype's Activity table with the shop's real incidents.
+  const sampleRows = window.rows;
+  function activityRows() {
+    const table = document.getElementById('rows');
+    if (!table) return;
+    if (!snapshot) { if (typeof sampleRows === 'function') sampleRows(); return; }
+    const stamp = (value) => {
+      const date = new Date(value);
+      return `${date.getDate()} ${date.toLocaleString('en-GB', { month: 'short' })}, ${
+        date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    };
+    const live = [...view.shop].reverse().map((incident) => {
+      const detected = view.messages.find((entry) => entry.incident_id === incident.id && entry.key === 'detected');
+      const issue = detected ? detected.message[language].split(/(?<=[.。])\s*/)[0] : 'Shop problem detected';
+      const waiting = view.pending && view.pending.incidentId === incident.id;
+      const approvalNeed = view.asked.has(incident.id) ? 'Required' : incident.status === 'resolved' ? 'Automatic' : 'None';
+      const state = waiting ? `${badge('Awaiting approval')} ${button('View', 'repair')}`
+        : incident.status === 'resolved' ? badge('Resolved')
+          : incident.status === 'escalated' ? badge('Needs attention') : badge('Baiki is working');
+      return { cells: [stamp(incident.opened_at), 'Online Store', issue, approvalNeed], state };
+    });
+    const samples = events.slice(1).map((event, index) => ({ cells: event, state: badge(index === 2 ? 'Passed' : 'Resolved') }));
+    const wanted = String(query).toLowerCase();
+    const shown = [...live, ...samples].filter(({ cells }) => cells.join(' ').toLowerCase().includes(wanted)
+      && (approval === 'All' || cells[3] === approval));
+    table.innerHTML = shown.map(({ cells, state }) => (
+      `<tr>${cells.map((cell) => `<td>${escapeHtml(cell)}</td>`).join('')}<td>${state}</td></tr>`)).join('')
+      || '<tr><td colspan="5">No incidents match these filters.</td></tr>';
+  }
+
   function paint() {
     const signature = JSON.stringify([
       language, connected, sending, failed, dismissed, location.hash,
       view.pending && view.pending.id, view.pending && Boolean(view.pending.message),
       view.messages.length, view.newest && view.newest.t, view.lastDecision, Boolean(note()),
+      view.shop.map((incident) => incident.id + incident.status).join(),
     ]);
     if (signature === painted) return;
     painted = signature;
     overlay.innerHTML = overlayHtml();
     if (onRepairPage() && typeof window.render === 'function') window.render();
+    if (location.hash === '#activity') activityRows();
   }
 
   function update() {
@@ -282,6 +318,7 @@
 
   // The prototype declares repair() and render() as page-level functions.
   window.repair = repairPage;
+  window.rows = activityRows;
   if (onRepairPage() && typeof window.render === 'function') window.render();
 
   setInterval(poll, POLL_MS);

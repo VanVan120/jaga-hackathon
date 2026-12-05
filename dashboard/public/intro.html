@@ -28,6 +28,12 @@
     animation: floor-run 2.4s linear infinite;
   }
 
+  /* Stars that fly past, so the room feels like open space. */
+  .stars { position: absolute; inset: 0; transform-origin: 50% 40%; opacity: 0; animation: fly 7s linear infinite; }
+  .stars.s1 { background: radial-gradient(#fff 1px, transparent 1.6px) 0 0 / 140px 140px; }
+  .stars.s2 { background: radial-gradient(#cbb8ff 1.2px, transparent 2px) 70px 40px / 220px 220px; animation-delay: -2.3s; }
+  .stars.s3 { background: radial-gradient(#fff 1.6px, transparent 2.4px) 30px 120px / 320px 320px; animation-delay: -4.6s; }
+
   /* Lights that drift in depth. */
   .orb { position: absolute; width: 38vmin; height: 38vmin; border-radius: 50%; filter: blur(46px); opacity: .5; }
   .orb.a { left: 8%; top: 12%; background: var(--violet); animation: drift 11s ease-in-out infinite; }
@@ -79,6 +85,7 @@
   .go a:hover { transform: translateY(-3px) scale(1.03); }
   .note { position: fixed; left: 0; right: 0; bottom: 14px; margin: 0; text-align: center; font-size: 14px; color: #e3e8e2; text-shadow: 0 1px 6px #000c; }
 
+  @keyframes fly { 0% { transform: scale(.6); opacity: 0; } 15%, 80% { opacity: .85; } 100% { transform: scale(2.6); opacity: 0; } }
   @keyframes floor-run { to { background-position: 0 80px, 0 80px; } }
   @keyframes drift { 50% { transform: translate3d(6vw, 5vh, 0) scale(1.15); } }
   @keyframes title-in { from { opacity: 0; transform: translateZ(-900px) rotateX(50deg); } }
@@ -87,12 +94,15 @@
   @keyframes card-in { from { opacity: 0; transform: translateZ(-1200px) rotateY(60deg); } to { opacity: 1; transform: translateZ(var(--z)) rotateY(var(--tilt)); } }
   @keyframes lift { 0%, 100% { translate: 0 0; } 50% { translate: 0 -14px; } }
 
-  @media (max-width: 760px) { .deck { flex-direction: column; animation: none; } .card { width: 82vw; min-height: 0; } body { overflow: auto; } .room { position: static; perspective: none; } .stage { position: static; padding: 8vh 0 12vh; } .floor, .orb { display: none; } }
+  @media (max-width: 760px) { .deck { flex-direction: column; animation: none; } .card { width: 82vw; min-height: 0; } body { overflow: auto; } .room { position: static; perspective: none; } .stage { position: static; padding: 8vh 0 12vh; } .floor, .orb, .stars { display: none; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .card { transform: translateZ(var(--z)) rotateY(var(--tilt)); } }
 </style>
 </head>
 <body>
 <div class="room" id="room">
+  <div class="stars s1" aria-hidden="true"></div>
+  <div class="stars s2" aria-hidden="true"></div>
+  <div class="stars s3" aria-hidden="true"></div>
   <div class="orb a" aria-hidden="true"></div>
   <div class="orb b" aria-hidden="true"></div>
   <div class="floor" aria-hidden="true"></div>
