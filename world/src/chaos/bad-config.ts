@@ -14,7 +14,7 @@ export async function changeLiveConfig(port: number): Promise<void> {
 
   const paymentUrl = typeof values.PAYMENT_URL === 'string' ? URL.parse(values.PAYMENT_URL) : null;
   // Pickup orders bypass payment, and the config API may mask the payment URL.
-  const usePayment = values.pay_at_pickup !== true && paymentUrl?.hostname === HOST && Math.random() < 0.5;
+  const usePayment = values.pay_at_pickup !== true && paymentUrl?.hostname === HOST;
   const setting: ConfigRequest = usePayment
     ? { key: 'PAYMENT_URL', value: new URL('/v2', paymentUrl).href }
     : { key: 'DB_PATH', value: join(randomUUID(), 'orders.sqlite') };

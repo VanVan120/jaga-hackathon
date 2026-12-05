@@ -74,10 +74,7 @@ async function triggerBreak(randomValue: number) {
   }
 }
 
-it.each([
-  { key: 'PAYMENT_URL', randomValue: 0.1, failure: 502 },
-  { key: 'DB_PATH', randomValue: 0.9, failure: 500 },
-] as const)('breaks live checkout via $key within 5 seconds and restores it', async ({ key, randomValue, failure }) => {
+it('breaks live checkout via PAYMENT_URL within 5 seconds and restores it', async () => {
   const config = base + platformPath('config', 'prod');
   const stagingConfig = base + platformPath('config', 'staging');
   const before = await read<PlatformConfig>(config);
@@ -89,13 +86,13 @@ it.each([
   const initialOrders = await readFile(ordersFile);
 
   const begun = performance.now();
-  expect((await triggerBreak(randomValue)).status).toBe(200);
-  expect((await shopCheckout('prod')).status).toBe(failure);
+  expect((await triggerBreak(0.1)).status).toBe(200);
+  expect((await shopCheckout('prod')).status).toBe(502);
   expect(performance.now() - begun).toBeLessThan(5000);
 
   const broken = await read<PlatformConfig>(config);
   expect(broken.version).toBe(before.version + 1);
-  expect(broken.values[key]).not.toEqual(before.values[key]);
+  expect(broken.values.PAYMENT_URL).not.toBe(before.values.PAYMENT_URL);
   expect(await read<PlatformConfig>(stagingConfig)).toEqual(staging);
   expect((await shopCheckout('staging')).status).toBe(200);
   expect(await readFile(ordersFile)).toEqual(initialOrders);
@@ -103,19 +100,37 @@ it.each([
   const changes = await read(base + platformPath('changes', 'prod'));
   expect(changes).toEqual([expect.objectContaining({
     type: 'config', actor: 'developer',
-    detail: { key, value: broken.values[key], previous_value: before.values[key],
+    detail: { key: 'PAYMENT_URL', value: broken.values.PAYMENT_URL, previous_value: before.values.PAYMENT_URL,
       previous_version: before.version, version: broken.version, restarted: true },
   })]);
   const dependencies = await read<PlatformDependencies>(base + platformPath('dependencies', 'prod'));
   expect(dependencies).toMatchObject({ database: { status: 'up' }, payment_provider: { status: 'up' } });
   const logs = await read<ShopLog[]>(base + platformPath('logs', 'prod'));
-  expect(logs).toContainEqual(expect.objectContaining({ route: SHOP_PATHS.checkout, status: failure }));
+  expect(logs).toContainEqual(expect.objectContaining({ route: SHOP_PATHS.checkout, status: 502 }));
   expect(JSON.stringify({ broken, changes, logs })).not.toMatch(/bad[-_ ]config|\/chaos\b/i);
 
   expect((await post(base + platformPath('config_restore', 'prod'), { version: before.version })).status).toBe(200);
   expect(await read<PlatformConfig>(config)).toEqual(before);
   expect((await shopCheckout('prod')).status).toBe(200);
   expect(await read(platform!.shopUrl('prod') + SHOP_PATHS.orders)).toContainEqual(firstOrder);
+});
+
+it('changes PAYMENT_URL on both presses when the live settings are restored in between', async () => {
+  const config = base + platformPath('config', 'prod');
+  const restore = base + platformPath('config_restore', 'prod');
+  const before = await read<PlatformConfig>(config);
+
+  for (const randomValue of [0.1, 0.9]) {
+    expect((await triggerBreak(randomValue)).status).toBe(200);
+    const broken = await read<PlatformConfig>(config);
+    expect(broken.values.PAYMENT_URL).not.toBe(before.values.PAYMENT_URL);
+    expect(broken.values.DB_PATH).toBe(before.values.DB_PATH);
+    expect((await shopCheckout('prod')).status).toBe(502);
+
+    expect((await post(restore, { version: before.version })).status).toBe(200);
+    expect(await read<PlatformConfig>(config)).toEqual(before);
+    expect((await shopCheckout('prod')).status).toBe(200);
+  }
 });
 
 it('reports a corrupt orders database as down even when a different configured path works', async () => {
