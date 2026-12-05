@@ -1,0 +1,154 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "summary": {
+      "type": "string"
+    },
+    "causes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cause": {
+            "type": "string"
+          },
+          "likelihood": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "cause",
+          "likelihood",
+          "evidence"
+        ]
+      }
+    },
+    "recommended_action": {
+      "type": "string",
+      "enum": [
+        "rollback_release",
+        "restore_config",
+        "restart_service",
+        "free_disk_space",
+        "set_flag",
+        "escalate_to_human"
+      ]
+    },
+    "action_params": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {},
+          "required": []
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "to_release": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "to_release"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "version"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flag": {
+              "type": "string",
+              "enum": [
+                "pay_at_pickup"
+              ]
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "flag",
+            "value"
+          ]
+        }
+      ]
+    },
+    "confidence": {
+      "type": "number"
+    },
+    "why_reversible": {
+      "type": "string"
+    },
+    "owner_message": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "en": {
+          "type": "string"
+        },
+        "ms": {
+          "type": "string"
+        },
+        "zh": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "en",
+        "ms",
+        "zh"
+      ]
+    },
+    "need_more_evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "runbook_title": {
+      "type": "string"
+    },
+    "runbook_when": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "summary",
+    "causes",
+    "recommended_action",
+    "action_params",
+    "confidence",
+    "why_reversible",
+    "owner_message",
+    "need_more_evidence",
+    "runbook_title",
+    "runbook_when"
+  ]
+}
