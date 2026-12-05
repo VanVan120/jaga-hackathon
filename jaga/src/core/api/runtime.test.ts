@@ -253,8 +253,14 @@ it('streams actual journey and incident events, replacing those samples only', a
     const first = await nextEvents(reader);
     expect(first.length).toBeGreaterThan(0);
     expect(first.every((event) => event.payload.sample === true)).toBe(true);
-    for (const type of ['journey.sample', 'incident.opened', 'incident.step', 'incident.resolved', 'incident.escalated', 'state.reset']) {
+    for (const type of ['journey.sample', 'incident.opened', 'incident.step', 'incident.resolved', 'incident.escalated', 'state.reset', 'runbook.created', 'drill.started', 'drill.finished', 'ladder.changed', 'owner.message']) {
       expect(first.some((event) => event.type === type)).toBe(false);
+    }
+
+    for (const type of ['drill.started', 'drill.finished'] as const) {
+      const event = { type, t: new Date().toISOString(), payload: { runbook_id: 'live-runbook' } };
+      runtime.events.publish(event);
+      expect(await nextEvents(reader)).toEqual([event]);
     }
 
     const observed: LiveEvent[] = [];

@@ -230,11 +230,11 @@ it('refuses an unknown action and unsafe config parameters and records the refus
 });
 
 it.each([
-  { current: 8, config: true, status: 'escalated' },
-  { current: 8, config: false, status: 'investigating' },
-  { current: 1, config: true, status: 'investigating' },
+  { current: 8, config: true },
+  { current: 8, config: false },
+  { current: 1, config: true },
 ])('does not approve a restore without a recorded predecessor: $current, config $config', async ({
-  current, config, status,
+  current, config,
 }) => {
   const f = fixture();
   f.checkoutDown.staging = false;
@@ -260,10 +260,10 @@ it.each([
   }
   const [incident] = f.runtime.state.snapshot().incidents;
   expect(f.events.filter(({ type }) => type === 'approval.requested')).toEqual([]);
-  expect(incident.status).toBe(status);
-  if (status === 'escalated') {
-    expect(f.runtime.state.snapshot().audit).toEqual([expect.objectContaining({ type: 'proposal', ok: false })]);
-  }
+  expect(incident.status).toBe('escalated');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.events.some(e => e.type === 'owner.message' && e.payload.key === 'escalate')).toBe(true);
+  expect(f.runtime.state.snapshot().audit).toEqual([expect.objectContaining({ type: 'proposal', ok: false })]);
   expect(f.writes).toEqual([]);
 });
 

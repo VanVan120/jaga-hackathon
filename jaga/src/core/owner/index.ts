@@ -1,4 +1,5 @@
-import { TRUST_LEVELS, type Incident, type JagaState } from '../../../../shared/src/contracts.ts';
+import type { Incident, JagaState } from '../../../../shared/src/contracts.ts';
+import { recordLadderResult } from '../../brain/ladder/index.ts';
 import type { createEvents } from '../api/events.ts';
 import { approvalReminders } from '../approvals/reminder.ts';
 import type { createGuard } from '../guard/index.ts';
@@ -63,14 +64,8 @@ export function attachOwner(
     recovery.cancelFor(id);
     const snapshot = state.snapshot();
     const undo = snapshot.audit.findLast(line => line.type === 'undo' && line.incident_id === id);
-    const runbook = snapshot.runbooks.find(entry => entry.id === incident.runbook_id);
-    if (runbook && undo?.written === true && undo.actor === 'owner') {
-      const level = TRUST_LEVELS[Math.max(0, TRUST_LEVELS.indexOf(runbook.level) - 1)];
-      state.saveRunbook({ ...runbook, level, successes_in_a_row: 0 });
-      if (level !== runbook.level) events.publish({
-        type: 'ladder.changed', t: new Date().toISOString(),
-        payload: { runbook_id: runbook.id, from: runbook.level, to: level },
-      });
+    if (incident.runbook_id && undo?.written === true && undo.actor === 'owner') {
+      recordLadderResult(state, events, incident.runbook_id, 'undo', false);
     }
     return true;
   }

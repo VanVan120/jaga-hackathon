@@ -1,6 +1,6 @@
 import { lstatSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { HOST, PLATFORM_PATHS, PORTS } from '../../../../shared/src/contracts.ts';
+import { HOST, PLATFORM_PATHS, PORTS, type Runbook } from '../../../../shared/src/contracts.ts';
 import { createIncidentPaths, type SlowPathOptions } from '../../brain/slow-path/index.ts';
 import { watchInvestigations } from '../../brain/slow-path/route.ts';
 import { createAuditLog } from '../audit/index.ts';
@@ -57,7 +57,11 @@ function resetError(error: string, status: number) {
   return Response.json({ ok: false, error }, { status });
 }
 
-export function createJagaRuntime(opsDirectory: string, transport: typeof fetch = fetch, options: SlowPathOptions = {}) {
+interface RuntimeOptions extends SlowPathOptions {
+  startDrillsForRunbook?: (runbook: Runbook) => void | Promise<void>;
+}
+
+export function createJagaRuntime(opsDirectory: string, transport: typeof fetch = fetch, options: RuntimeOptions = {}) {
   const events = createEvents();
   const audit = createAuditLog(opsDirectory);
   let resetting: Promise<Response> | undefined;
@@ -66,6 +70,17 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
   const watcher = createWatcher(state, transport);
   const guard = createGuard(state, events, audit, transport, () => resetting);
   const owner = attachOwner(opsDirectory, state, events, guard, transport);
+  const startDrills = options.startDrillsForRunbook;
+  if (startDrills) {
+    events.subscribe(({ type, payload }) => {
+      if (type !== 'runbook.created' || payload.sample === true) return;
+      // Read after the repair's synchronous ladder update. Drill startup runs independently.
+      void Promise.resolve().then(() => {
+        const book = state.snapshot().runbooks.find(entry => entry.id === payload.runbook_id);
+        if (book) return startDrills(book);
+      }).catch(() => console.error('Could not start drills for runbook ' + payload.runbook_id));
+    });
+  }
   let stopWatching: (() => void) | undefined;
 
   function startWatching() {
@@ -150,6 +165,7 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
 
   return {
     state,
+    events,
     guard,
     subscribe: events.subscribe,
     startWatching,

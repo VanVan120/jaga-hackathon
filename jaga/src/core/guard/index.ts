@@ -3,6 +3,7 @@ import {
   ACTION_NAMES, DISK_FULL_FLAG, MAX_ACTION_ATTEMPTS, TRUST_LEVELS,
   type ActionName, type ApprovalDecision, type Environment, type EventType, type Incident, type TrustLevel,
 } from '../../../../shared/src/contracts.ts';
+import { levelOf } from '../../brain/ladder/index.ts';
 import { ACTION_POLICY, noParams, prepareRepair, type PreparedRepair, type SelectConfig } from '../actions/catalog.ts';
 import { UnsafeConfigHistory } from '../actions/restore-config.ts';
 import { verifyJourneys } from '../actions/verification.ts';
@@ -145,6 +146,14 @@ export function createGuard(
     if (active.get(env) === token) active.delete(env);
   }
 
+  function trustRefusal({ incident, repair, level }: Proposal) {
+    if (!incident.runbook_id) return;
+    const book = state.snapshot().runbooks.find(entry => entry.id === incident.runbook_id);
+    if (!book || book.action !== repair.command.action || TRUST_LEVELS.indexOf(levelOf(book)) < TRUST_LEVELS.indexOf(level)) {
+      return 'The runbook no longer permits this repair at the proposed trust level.';
+    }
+  }
+
   async function execute(proposal: Proposal, token: symbol) {
     const { incident, repair, level } = proposal;
     const { id, env } = incident;
@@ -156,6 +165,7 @@ export function createGuard(
     if (current.attempts >= MAX_ACTION_ATTEMPTS) reason = limitReason;
     else if (evidenceConflicts(current, repair)) reason = 'The shop has additional problems that this repair cannot address.';
     else if (!await repair.ready().catch(() => false)) reason = 'The shop changed or could not be checked before the repair.';
+    reason ??= trustRefusal(proposal);
     if (reason) {
       audit.append('action', { ...actionPayload(proposal), ok: false, reason });
       escalate(id, reason);
@@ -165,6 +175,15 @@ export function createGuard(
     const attempts = current.attempts + 1;
     state.transition(id, 'acting', { attempts });
     publish('action.started', actionPayload(proposal));
+    // Synchronous subscribers can change trust while handling the transition or action.started.
+    const withdrawn = trustRefusal(proposal);
+    if (withdrawn) {
+      const payload = { ...actionPayload(proposal), ok: false, reason: withdrawn };
+      audit.append('action', payload);
+      publish('action.finished', payload);
+      escalate(id, withdrawn);
+      return;
+    }
 
     let interrupted = false;
     try {
@@ -267,8 +286,11 @@ export function createGuard(
         return;
       }
       if (!repair) {
-        // The temporary M1 selector may have found no relevant config change.
-        if (!select) refusal(incident.id, 'Action precheck failed', name);
+        if (select) {
+          const reason = 'The settings history has no confirmed previous version to restore.';
+          refusal(incident.id, reason, name);
+          escalate(incident.id, reason);
+        } else refusal(incident.id, 'Action precheck failed', name);
         return;
       }
       const proposal: Proposal = { incident: latest, repair, level };
@@ -282,23 +304,26 @@ export function createGuard(
         state.transition(incident.id, 'awaiting_approval');
         proposals.set(id, proposal);
         publish('approval.requested', request);
-        return id;
+        return { approvalId: id };
       }
 
       audit.append('proposal', { ...payload, ...previousVersion, ok: true });
       if (level === 'auto') startExecution(proposal);
       else publish('incident.step', payload);
+      return level;
     } finally {
       preparing.delete(incident.id);
     }
   }
 
-  function propose(incident: Incident, action: string, params: unknown, level: TrustLevel = 'ask') {
-    return prepare(incident, action, params, level);
+  async function propose(incident: Incident, action: string, params: unknown, level: TrustLevel = 'ask') {
+    const result = await prepare(incident, action, params, level);
+    return typeof result === 'object' ? result.approvalId : undefined;
   }
 
-  function proposePreviousConfig(incident: Incident, select: SelectConfig) {
-    return prepare(incident, 'restore_config', undefined, 'ask', select);
+  async function proposePreviousConfig(incident: Incident, select: SelectConfig) {
+    const result = await prepare(incident, 'restore_config', undefined, 'ask', select);
+    return typeof result === 'object' ? result.approvalId : undefined;
   }
 
   function decide(id: string, decision: ApprovalDecision) {
@@ -319,7 +344,7 @@ export function createGuard(
   }
 
   return {
-    propose, proposePreviousConfig, decide, undo,
+    propose, proposeWithResult: prepare, proposePreviousConfig, decide, undo,
     isActive: () => active.size > 0,
     reset: () => { proposals.clear(); lastRepair.clear(); pickupRecovery.clear(); },
   };
