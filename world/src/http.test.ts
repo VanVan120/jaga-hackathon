@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
   BREAK_PATHS, DEFAULT_QUOTA_MB, ENVIRONMENTS, HOST, PLATFORM_PATHS, SECRET_MASK, SHOP_PATHS, platformPath,
-  type FreeDiskResponse, type PlatformResources, type PlatformStatus,
+  type FreeDiskResponse, type PlatformConfig, type PlatformResources, type PlatformStatus,
 } from '../../shared/src/contracts.ts';
 import { handleWorld } from './http.ts';
 import { installPlatform, startPlatform } from './platform/index.ts';
@@ -204,7 +204,22 @@ it('rejects malformed JSON and invalid platform fields', async () => {
   expect(await jsonResponse(badDiff, 400)).toEqual({ error: expect.stringMatching(/from/i) });
 });
 
-it.each(Object.values(BREAK_PATHS))('keeps the write route %s as a placeholder', async (path) => {
+it('applies a bad configuration through World and restores it', async () => {
+  const path = platformPath('config', 'prod');
+  const before = await read(path) as PlatformConfig;
+  try {
+    await post(BREAK_PATHS.bad_config);
+    const after = await read(path) as PlatformConfig;
+    expect(after.version).toBeGreaterThan(before.version);
+    const changed = Object.keys(after.values).filter((key) => after.values[key] !== before.values[key]);
+    expect(changed).toEqual([expect.stringMatching(/^(PAYMENT_URL|DB_PATH)$/)]);
+  } finally {
+    await post(platformPath('config_restore', 'prod'), { version: before.version });
+  }
+  expect(await read(path)).toEqual(before);
+});
+
+it.each(Object.values(BREAK_PATHS).filter((path) => path !== BREAK_PATHS.bad_config))('keeps the write route %s as a placeholder', async (path) => {
   expect(await post(path, undefined, 501)).toEqual({ error: expect.stringMatching(/placeholder/i) });
 });
 
