@@ -34,7 +34,9 @@ function emptyState(): JagaState {
   };
 }
 
-export function createStateStore(opsDirectory: string, publish: (event: LiveEvent) => void) {
+export function createStateStore(
+  opsDirectory: string, publish: (event: LiveEvent) => void, auditTail?: () => JagaState['audit'],
+) {
   const directory = join(opsDirectory, 'state');
   const file = join(directory, 'state.json');
   mkdirSync(directory, { recursive: true });
@@ -61,7 +63,7 @@ export function createStateStore(opsDirectory: string, publish: (event: LiveEven
   }
 
   function snapshot(): JagaState {
-    return structuredClone({ ...state, audit: state.audit.slice(-AUDIT_TAIL_LIMIT) });
+    return structuredClone({ ...state, audit: auditTail?.() ?? state.audit.slice(-AUDIT_TAIL_LIMIT) });
   }
 
   function getIncident(id: string) {
@@ -91,7 +93,7 @@ export function createStateStore(opsDirectory: string, publish: (event: LiveEven
     });
   }
 
-  function transition(id: string, status: IncidentStatus, changes: IncidentChanges = {}) {
+  function transition(id: string, status: IncidentStatus, changes: IncidentChanges = {}, reason?: string) {
     const incident = state.incidents.find((entry) => entry.id === id);
     if (!incident) throw new Error(`Unknown incident ${id}`);
     if (!allowedTransitions[incident.status].includes(status)) {
@@ -103,13 +105,13 @@ export function createStateStore(opsDirectory: string, publish: (event: LiveEven
       throw new Error('Invalid number of action attempts');
     }
     const t = new Date().toISOString();
-    const step = { t, status };
+    const step = { t, status, ...(reason && { reason }) };
     const updated: Incident = {
       ...incident, ...structuredClone(changes), status, attempts, steps: [...incident.steps, step],
       human_needed: status === 'escalated' || (changes.human_needed ?? incident.human_needed),
     };
     commit({ ...state, incidents: state.incidents.map((entry) => entry.id === id ? updated : entry) });
-    publish({ type: 'incident.step', t, payload: { incident_id: id, status } });
+    publish({ type: 'incident.step', t, payload: { incident_id: id, status, ...(reason && { reason }) } });
     if (status === 'resolved') {
       publish({
         type: 'incident.resolved', t, payload: {
@@ -117,7 +119,7 @@ export function createStateStore(opsDirectory: string, publish: (event: LiveEven
         },
       });
     } else if (status === 'escalated') {
-      publish({ type: 'incident.escalated', t, payload: { incident_id: id } });
+      publish({ type: 'incident.escalated', t, payload: { incident_id: id, ...(reason && { reason }) } });
     }
   }
 

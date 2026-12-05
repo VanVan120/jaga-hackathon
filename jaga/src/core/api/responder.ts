@@ -1,5 +1,5 @@
-import { JAGA_PATHS } from '../../../../shared/src/contracts.ts';
-import type { Incident, JagaState } from '../../../../shared/src/contracts.ts';
+import { APPROVAL_DECISIONS, JAGA_PATHS } from '../../../../shared/src/contracts.ts';
+import type { ApprovalDecision, Incident, JagaState } from '../../../../shared/src/contracts.ts';
 import { SAMPLE_INCIDENT_ID, sampleEventStream, sampleIncident } from '../../sample-events.ts';
 
 interface Runtime {
@@ -9,9 +9,12 @@ interface Runtime {
   };
   stream: () => ReadableStream<Uint8Array>;
   reset: () => Promise<Response>;
+  decideApproval: (id: string, decision: ApprovalDecision) => boolean;
 }
 
-export type JagaResponder = (method: string | undefined, url: string | undefined) => Response | Promise<Response>;
+export type JagaResponder = (
+  method: string | undefined, url: string | undefined, readBody?: () => Promise<unknown>,
+) => Response | Promise<Response>;
 
 function emptySnapshot(): JagaState {
   return {
@@ -41,10 +44,21 @@ function unavailable(): Response {
   return Response.json({ ok: false, error: 'This operation is unavailable in the stub API' }, { status: 501 });
 }
 
+async function decideApproval(runtime: Runtime, id: string, readBody?: () => Promise<unknown>) {
+  const body = await readBody?.().catch(() => undefined);
+  const decision = body && typeof body === 'object' && 'decision' in body ? body.decision : undefined;
+  if (!APPROVAL_DECISIONS.some((value) => value === decision)) {
+    return Response.json({ ok: false, error: 'Invalid approval decision' }, { status: 400 });
+  }
+  return runtime.decideApproval(id, decision as ApprovalDecision)
+    ? Response.json({ ok: true })
+    : Response.json({ ok: false, error: 'Approval is unavailable' }, { status: 404 });
+}
+
 export function createResponder(): (method: string | undefined, url: string | undefined) => Response;
 export function createResponder(runtime: Runtime): JagaResponder;
 export function createResponder(runtime?: Runtime): JagaResponder {
-  return (method, url) => {
+  return (method, url, readBody) => {
     const path = (url || '/').split('?', 1)[0];
     const route = Object.entries(JAGA_PATHS).find(([, template]) => matchesRoute(path, template))?.[0];
 
@@ -69,6 +83,8 @@ export function createResponder(runtime?: Runtime): JagaResponder {
         if (method !== 'POST') return methodNotAllowed('POST');
         return runtime?.reset() ?? unavailable();
       case 'approval':
+        if (method !== 'POST') return methodNotAllowed('POST');
+        return runtime ? decideApproval(runtime, path.slice(JAGA_PATHS.approval.indexOf(':id')), readBody) : unavailable();
       case 'undo':
       case 'drills':
       case 'settings':

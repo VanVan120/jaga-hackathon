@@ -1,14 +1,29 @@
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
 import { jagaResponse } from './responder.ts';
 import type { JagaResponder } from './responder.ts';
 
+async function readJson(request: IncomingMessage) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > 1_024) {
+      request.resume();
+      return;
+    }
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+}
+
 export function createJagaServer(runtime?: { respond: JagaResponder }) {
-  const respond = runtime?.respond ?? jagaResponse;
+  const respond: JagaResponder = runtime?.respond ?? jagaResponse;
   return createServer(async (request, response) => {
-    request.resume();
     try {
-      const result = await respond(request.method, request.url);
+      const pending = respond(request.method, request.url, () => readJson(request));
+      const result = await pending;
+      request.resume();
       response.writeHead(result.status, Object.fromEntries(result.headers));
 
       if (!result.body || response.destroyed) {

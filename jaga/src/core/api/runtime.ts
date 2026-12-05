@@ -1,6 +1,9 @@
 import { lstatSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOST, PLATFORM_PATHS, PORTS } from '../../../../shared/src/contracts.ts';
+import { attachM1Approval } from '../approvals/m1.ts';
+import { createAuditLog } from '../audit/index.ts';
+import { createGuard } from '../guard/index.ts';
 import { createStateStore } from '../incidents/state.ts';
 import { createWatcher } from '../watcher/index.ts';
 import { createEvents } from './events.ts';
@@ -54,9 +57,13 @@ function resetError(error: string, status: number) {
 
 export function createJagaRuntime(opsDirectory: string, transport: typeof fetch = fetch) {
   const events = createEvents();
-  const state = createStateStore(opsDirectory, events.publish);
-  const watcher = createWatcher(state, transport);
+  const audit = createAuditLog(opsDirectory);
   let resetting: Promise<Response> | undefined;
+  let resetInProgress = false;
+  const state = createStateStore(opsDirectory, events.publish, () => resetInProgress ? [] : audit.tail());
+  const watcher = createWatcher(state, transport);
+  const guard = createGuard(state, events, audit, transport, () => resetting);
+  attachM1Approval(state, events, guard);
 
   async function performReset() {
     let finishRunbookRemoval: ReturnType<typeof stageRunbookRemoval>;
@@ -102,6 +109,8 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
     try {
       finishRunbookRemoval?.(false);
       watcher.reset();
+      guard.reset();
+      audit.append('reset');
       events.publish({ type: 'state.reset', t: new Date().toISOString(), payload: {} });
       return Response.json({ ok: true });
     } catch {
@@ -111,9 +120,12 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
 
   async function reset() {
     if (!resetting) {
+      if (guard.isActive()) return resetError('A settings repair is in progress', 409);
+      resetInProgress = true;
       const resume = watcher.pause();
       resetting = performReset().finally(() => {
         resume();
+        resetInProgress = false;
         resetting = undefined;
       });
     }
@@ -122,8 +134,9 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
 
   return {
     state,
+    guard,
     subscribe: events.subscribe,
     startWatching: watcher.start,
-    respond: createResponder({ state, stream: events.stream, reset }),
+    respond: createResponder({ state, stream: events.stream, reset, decideApproval: guard.decide }),
   };
 }
