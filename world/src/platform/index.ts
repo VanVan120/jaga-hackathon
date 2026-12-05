@@ -96,11 +96,13 @@ async function readEndpoint(shop: ShopEnvironment, endpoint: Endpoint, query: UR
   }
 }
 
-async function writeEndpoint(shop: ShopEnvironment, endpoint: Endpoint, body: Record<string, unknown>, actor: ChangeActor) {
+async function writeEndpoint(
+  shop: ShopEnvironment, endpoint: Endpoint, body: Record<string, unknown>, actor: ChangeActor, livePaymentUrl: string,
+) {
   switch (endpoint) {
     case 'deploy': return shop.deploy(stringField(body.source, 'source'), stringField(body.summary, 'summary'), actor);
     case 'rollback': return shop.rollback(numberField(body.to_release, 'to_release'), actor);
-    case 'config': return shop.setConfig(stringField(body.key, 'key'), body.value, actor);
+    case 'config': return shop.setConfig(stringField(body.key, 'key'), body.value, actor, livePaymentUrl);
     case 'config_restore': return shop.restoreConfig(numberField(body.version, 'version'), actor);
     case 'restart': return shop.restart(actor);
     case 'free_disk': return shop.freeDisk(actor);
@@ -200,7 +202,7 @@ export async function startPlatform(options: PlatformOptions = {}) {
       const actor = actorFor(request, drill);
       const result = await queue(async () => {
         await shop.ensureDirectories();
-        return writeEndpoint(shop, endpoint, body, actor);
+        return writeEndpoint(shop, endpoint, body, actor, environments.prod.paymentUrl());
       });
       json(response, 200, result);
     } catch (error) {

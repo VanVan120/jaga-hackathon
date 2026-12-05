@@ -9,6 +9,7 @@ const patient = join(repo, 'patient');
 const sources = new Set(['.ts', '.js', '.mjs', '.json', '.html', '.css']);
 
 type Release = Omit<PlatformRelease, 'current'>;
+type ReleaseSource = { previous: number } & ({ source: string; roots: readonly string[] } | { snapshot: string });
 
 async function sourceFiles(directory: string, prefix = ''): Promise<Map<string, string>> {
   if (!(await fileInfo(directory))?.isDirectory() || relative(directory, await realpath(directory)) !== '') {
@@ -67,6 +68,15 @@ export function releaseDirectory(releases: string, release: number): string {
   return join(releases, String(release));
 }
 
+export async function liveReleaseSnapshot(runtime: string, source: string): Promise<string | undefined> {
+  const liveReleases = join(runtime, 'prod', 'releases');
+  const entry = relative(liveReleases, resolve(repo, source));
+  const number = Number(entry);
+  if (!/^[1-9]\d*$/.test(entry) || !Number.isSafeInteger(number)) return;
+  await releaseMetadata(liveReleases, number);
+  return releaseDirectory(liveReleases, number);
+}
+
 export async function releaseEntry(releases: string, number: number): Promise<string> {
   const directory = releaseDirectory(releases, number);
   await releaseMetadata(releases, number);
@@ -100,22 +110,25 @@ export async function createRelease(
   releases: string,
   number: number,
   summary: string,
-  overlay?: { source: string; roots: readonly string[]; previous: number },
+  deployment?: ReleaseSource,
 ): Promise<Release> {
-  const previousSource = overlay ? join(releaseDirectory(releases, overlay.previous), 'patient', 'src') : join(patient, 'src');
-  const previous = await sourceFiles(previousSource);
-  const additions = overlay ? await sourceFiles(await prepareSource(overlay.source, overlay.roots)) : new Map<string, string>();
-  if (overlay && additions.size === 0) throw new PlatformError(400, 'Release source has no shop files.');
-  const next = additions.has('server.ts') ? additions : new Map([...previous, ...additions]);
-  const sharedSource = overlay ? join(releaseDirectory(releases, overlay.previous), 'shared', 'src') : join(repo, 'shared', 'src');
-  const shared = await sourceFiles(sharedSource);
+  const previousRoot = deployment ? releaseDirectory(releases, deployment.previous) : repo;
+  const sourceRoot = deployment && 'snapshot' in deployment ? deployment.snapshot : previousRoot;
+  const previous = await sourceFiles(join(previousRoot, 'patient', 'src'));
+  let next = sourceRoot === previousRoot ? previous : await sourceFiles(join(sourceRoot, 'patient', 'src'));
+  if (deployment && 'source' in deployment) {
+    const additions = await sourceFiles(await prepareSource(deployment.source, deployment.roots));
+    if (additions.size === 0) throw new PlatformError(400, 'Release source has no shop files.');
+    next = additions.has('server.ts') ? additions : new Map([...previous, ...additions]);
+  }
+  const shared = await sourceFiles(join(sourceRoot, 'shared', 'src'));
   const metadata = { n: number, created_at: new Date().toISOString(), summary,
     files_changed: changedFiles(previous, next).map((file) => 'patient/src/' + file) };
   const temporary = await mkdtemp(join(releases, '.pending-'));
   try {
     await writeSources(join(temporary, 'patient', 'src'), next);
     await writeSources(join(temporary, 'shared', 'src'), shared);
-    const packageFile = join(overlay ? releaseDirectory(releases, overlay.previous) : repo, 'patient', 'package.json');
+    const packageFile = join(sourceRoot, 'patient', 'package.json');
     await ownFile(packageFile);
     await writeFile(join(temporary, 'patient', 'package.json'), await readFile(packageFile));
     await writeJson(join(temporary, 'release.json'), metadata);

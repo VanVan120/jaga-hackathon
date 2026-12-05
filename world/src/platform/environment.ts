@@ -7,13 +7,15 @@ import {
   type ChangeActor, type DependencyName, type Environment, type PlatformChange, type PlatformConfig, type PlatformDependencies,
   type PlatformResources, type PlatformStatus, type ShopLog,
 } from '../../../shared/src/contracts.ts';
-import { initialConfig, maskedConfig, ordersDatabasePath, validateDataPath, validatedSetting } from './config.ts';
+import { initialConfig, maskedConfig, ordersDatabasePath, stagingSetting, validateDataPath, validatedSetting } from './config.ts';
 import {
   appendLine, fileInfo, isSecretKey, megabyte, ownDirectory, ownFile, PlatformError, readJson, readLines,
   readText, redactText, removeOwnedSibling, sizeOf, writeJson, writeText,
 } from './files.ts';
 import { launchShop, paymentMock, stopShop, type ShopProcess } from './processes.ts';
-import { createRelease, numberedEntries, releaseDiff, releaseDirectory, releaseEntry, releaseMetadata } from './releases.ts';
+import {
+  createRelease, liveReleaseSnapshot, numberedEntries, releaseDiff, releaseDirectory, releaseEntry, releaseMetadata,
+} from './releases.ts';
 
 interface EnvironmentSettings {
   env: Environment;
@@ -272,8 +274,9 @@ export async function startEnvironment(settings: EnvironmentSettings) {
     async deploy(source: string, summary: string, actor: ChangeActor) {
       const previous_release = release;
       const number = ((await numberedEntries(releases)).at(-1) ?? 0) + 1;
-      const metadata = await createRelease(releases, number, redact(summary),
-        { source, roots: deploymentRoots, previous: previous_release });
+      const snapshot = env === 'staging' ? await liveReleaseSnapshot(runtime, source) : undefined;
+      const deployment = snapshot ? { snapshot } : { source, roots: deploymentRoots };
+      const metadata = await createRelease(releases, number, redact(summary), { ...deployment, previous: previous_release });
       await select(number, config);
       await record('release', actor, { previous_release, release, summary: metadata.summary, restarted: true });
       return { ...metadata, files_changed: metadata.files_changed.map(redact), current: true };
@@ -285,7 +288,10 @@ export async function startEnvironment(settings: EnvironmentSettings) {
       await record('release', actor, { previous_release, release, restarted: true });
       return { ...metadata, summary: redact(metadata.summary), files_changed: metadata.files_changed.map(redact), current: true };
     },
-    setConfig: (key: string, value: unknown, actor: ChangeActor) => settingsVersion(key, value, actor, 'config'),
+    setConfig(key: string, value: unknown, actor: ChangeActor, livePaymentUrl: string) {
+      const setting = env === 'staging' ? stagingSetting(key, value, runtime, livePaymentUrl, paymentUrl()) : value;
+      return settingsVersion(key, setting, actor, 'config');
+    },
     setFlag: (flag: string, value: boolean, actor: ChangeActor) => settingsVersion(flag, value, actor, 'flag'),
     async restoreConfig(version: number, actor: ChangeActor) {
       const previous_version = config.version;
