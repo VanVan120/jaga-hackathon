@@ -19,6 +19,27 @@ export function TrustLadder({ model, commands }: PanelProps) {
     <>
       <h2 className="pane-title">Trust ladder</h2>
       {model.details.runbooks.length === 0 && <p>No runbooks yet</p>}
+      <ol className="trust-track" aria-label="Trust levels">
+        {TRUST_LEVELS.map((level) => {
+          const runbooks = model.details.runbooks.filter((runbook) => runbook.level === level);
+          return (
+            <li className="trust-stage" data-level={level} data-occupied={runbooks.length > 0} key={level}>
+              <p className="trust-stage-name">{levels[level]}</p>
+              <ul className="trust-stage-markers">
+                {runbooks.map((runbook) => (
+                  <li className="trust-marker" key={runbook.id}>
+                    <strong>{runbook.title ?? `Runbook ${runbook.id}`}</strong>
+                    <dl className="trust-marker-counts">
+                      <div><dt>Successes in a row</dt><dd>{runbook.successes_in_a_row ?? '—'}</dd></div>
+                      <div><dt>Drills passed</dt><dd>{runbook.drills_passed ?? '—'}</dd></div>
+                    </dl>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          );
+        })}
+      </ol>
       <div className="tab-cards">
         {model.details.runbooks.map((runbook) => {
           const status = model.drillRequests[runbook.id];
