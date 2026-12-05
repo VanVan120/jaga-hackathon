@@ -15,15 +15,16 @@ npm run dev
 
 | Where | Address |
 | --- | --- |
-| Dashboard and owner's phone | [http://127.0.0.1:5173/](http://127.0.0.1:5173/) |
+| Developer dashboard | [http://127.0.0.1:5173/](http://127.0.0.1:5173/) |
+| Owner page, for the shop owner | [http://127.0.0.1:5173/owner.html](http://127.0.0.1:5173/owner.html) |
 | Live demo shop | [http://127.0.0.1:4000/](http://127.0.0.1:4000/) |
 | Break panel | Open **Break it** on the dashboard or send `POST http://127.0.0.1:4500/chaos/bad-config` directly. |
 
 ## Demo
 
 1. Open the dashboard, choose **Reset demo**, and confirm. Open the shop to see what customers see.
-2. In **Break it**, choose **Bad configuration**. Follow the incident in **Timeline** and the explanation on the owner's phone.
-3. When Baiki proposes restoring the shop's settings, choose **Approve**. Watch the verification and check that the shop works again.
+2. In **Break it**, choose **Bad configuration**. The dashboard shows a red **Bug found** banner with what customers cannot do, what Codex finds and the proposed fix. Open the owner page in a second tab.
+3. When Baiki proposes restoring the shop's settings, the request appears on the owner page. Choose **Approve** there. The banner turns green when the repair is verified. Watch the verification and check that the shop works again.
 4. Open **Trust ladder** and watch **Fire drills**. After the repair is verified, Baiki starts two staging drills automatically. When both pass, the runbook moves to **Automatic**.
 5. Choose **Bad configuration** again. Baiki uses the runbook to repair and verify the shop without asking for approval. Open **Audit log** to compare the two repairs.
 
@@ -39,7 +40,7 @@ npm run dev
 - **The shop and World.** The demo has a live shop, a staging copy, and a mock payment provider. The break panel causes real failures in the local demo. Baiki watches menu, cart, and checkout and investigates using the symptoms it sees.
 - **Jaga and the guard.** Jaga is Baiki's engine. An unfamiliar incident goes to a headless, read-only `codex exec` investigator for a recommendation. The guard checks the recommendation against a closed list of repairs before changing the shop. It can restore a previous version or settings, restart the shop, clear safe temporary files and rotated logs, or switch pay at pickup on or off. When no safe repair is available, Baiki escalates to a person.
 - **Runbooks and the trust ladder.** Baiki installs runbooks from verified repairs as Codex skills in the operations folder outside the repository. A matching runbook can guide the guard without another model call. New live repairs start at **Ask permission**. Repeated verified successes can earn **Automatic**, and a failed live repair or owner undo lowers trust. At **Shadow**, the guard records the proposal and leaves the shop alone.
-- **Dashboard and audit.** The dashboard shows the timeline, repair history and trust levels. The owner's phone offers English, Malay and Chinese. Guard audit records carry the action's layer and registry version. The hash-chained audit log and its verifier can detect edits to earlier chained records.
+- **Dashboard and audit.** The dashboard shows the timeline, repair history and trust levels. The owner page shows Baiki's messages and approval requests in English, Malay and Chinese. Guard audit records carry the action's layer and registry version. The hash-chained audit log and its verifier can detect edits to earlier chained records.
 
 ## Tests and limits
 
@@ -51,4 +52,4 @@ This is a local demo with synthetic customer data and simulated payments. The au
 
 The lead scoped each change, a builder wrote the tests and implementation, and a separate checker verified the result. The [Codex log](docs/codex-log.md) records the work and the issues the checkers caught.
 
-All product code was written by Codex on the day. Another AI assistant helped us plan, write prompts for Codex and run checks. It wrote no product code.
+Codex wrote the product on the day: the engine, the demo shop, the dashboard and the tests. A second AI assistant, Claude Code, helped us plan, write prompts for Codex and run checks. In the last hour it also wrote the bug banner on the developer dashboard and the script that links the owner page to the engine (`dashboard/public/owner-live.js`). The owner page (`dashboard/public/owner.html`) is our own design prototype, also made on the day.

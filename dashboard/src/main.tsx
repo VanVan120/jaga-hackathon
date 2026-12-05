@@ -4,6 +4,8 @@ import { DashboardView } from './dashboard.tsx';
 import { createDashboardSession, emptyModel, type DashboardSession } from './dashboard-state.ts';
 import { readTheme, saveTheme, type Theme } from './theme.ts';
 import './styles.css';
+import './incident-banner.css';
+import './change-view.css';
 
 function Dashboard() {
   const [model, setModel] = useState(emptyModel);

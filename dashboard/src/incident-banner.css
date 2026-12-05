@@ -1,0 +1,69 @@
+/* The bug banner on the developer dashboard: red while a bug is open, green when it is solved. */
+.incident-banner {
+  --banner-tone: var(--muted);
+  margin-bottom: 0.875rem;
+  padding: 1.125rem 1.5rem;
+  color: var(--text);
+  background: color-mix(in srgb, var(--banner-tone) 12%, var(--card));
+  border: 2px solid var(--banner-tone);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+.incident-banner[data-state='idle'] { border-width: 1px; border-color: var(--line); background: var(--card); }
+.incident-banner[data-state='bug'] { --banner-tone: var(--failing); background: color-mix(in srgb, var(--failing) 20%, var(--card)); }
+.incident-banner[data-state='fixed'] { --banner-tone: var(--healthy); background: color-mix(in srgb, var(--healthy) 16%, var(--card)); }
+.incident-banner[data-state='help'] { --banner-tone: var(--waiting); background: color-mix(in srgb, var(--waiting) 16%, var(--card)); }
+
+.incident-banner-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; flex-wrap: wrap; }
+.incident-banner h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  flex-wrap: wrap;
+  font-size: clamp(1.5rem, 2.6vw, 2.25rem);
+  line-height: 1.15;
+  color: var(--banner-tone);
+}
+.incident-banner[data-state='idle'] h2 { font-size: 1.25rem; color: var(--text); }
+.incident-banner-tag {
+  padding: 0.125rem 0.625rem;
+  font-size: 0.875rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--card);
+  background: var(--banner-tone);
+  border-radius: 999px;
+}
+.incident-banner-owner { font-weight: 650; color: var(--text); white-space: nowrap; }
+.incident-banner-what { margin-top: 0.5rem; font-size: 1.25rem; font-weight: 650; }
+.incident-banner-lines { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.25rem; font-size: 1.0625rem; }
+.incident-banner-lines a { color: inherit; font-weight: 650; }
+
+.incident-banner-steps {
+  list-style: none;
+  margin: 0.875rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-weight: 650;
+}
+.incident-banner-steps li {
+  padding: 0.25rem 0.75rem;
+  color: var(--muted);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.incident-banner-steps li[data-step='done'] { color: var(--healthy); border-color: var(--healthy); }
+.incident-banner-steps li[data-step='active'] { color: var(--card); background: var(--banner-tone); border-color: var(--banner-tone); }
+
+/* The owner now answers on the owner page, so the phone preview is not shown to developers. */
+.owner-pane { display: none; }
+@media (min-width: 76.01rem) {
+  main .agent-panels { grid-template-columns: minmax(11rem, 0.85fr) minmax(20rem, 2.45fr) minmax(14rem, 1.15fr); }
+}
+@media (min-width: 62.01rem) {
+  main .panes { grid-template-columns: minmax(14rem, 18rem) minmax(20rem, 1fr); }
+}

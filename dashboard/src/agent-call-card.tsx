@@ -5,6 +5,7 @@ import {
   triggerLabel, trustLabel, type AgentIncident,
 } from './agent-trace.tsx';
 import { HeadlineNumber } from './headline-number.tsx';
+import { IncidentBanner } from './incident-banner.tsx';
 
 const missing = '—';
 
@@ -102,6 +103,7 @@ export function AgentPanels({ shop, phone, initialTimeline, renderTimeline, sele
   return (
     <>
       <style>{agentPanelStyles}</style>
+      <IncidentBanner incidents={incidents} />
       <HeadlineNumber incidents={incidents} incident={incident} />
       <div className="agent-panels">
         {shop}
