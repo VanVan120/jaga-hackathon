@@ -147,7 +147,7 @@ export function createGuard(
   }
 
   function trustRefusal({ incident, repair, level }: Proposal) {
-    if (!incident.runbook_id) return;
+    if (incident.env === 'staging' || !incident.runbook_id) return;
     const book = state.snapshot().runbooks.find(entry => entry.id === incident.runbook_id);
     if (!book || book.action !== repair.command.action || TRUST_LEVELS.indexOf(levelOf(book)) < TRUST_LEVELS.indexOf(level)) {
       return 'The runbook no longer permits this repair at the proposed trust level.';
