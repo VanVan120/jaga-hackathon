@@ -2,8 +2,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { JAGA_PATHS, PLATFORM_PATHS, PORTS, SHOP_PATHS, platformPath } from '../../../../shared/src/contracts.ts';
+import { DISK_FULL_FLAG, JAGA_PATHS, PLATFORM_PATHS, PORTS, SHOP_PATHS, platformPath } from '../../../../shared/src/contracts.ts';
 import type { Environment, JagaState, LiveEvent, Runbook } from '../../../../shared/src/contracts.ts';
+import { attachEvidenceCollector } from '../evidence/index.ts';
 import { createJagaRuntime } from './runtime.ts';
 
 const runbook: Runbook = {
@@ -282,6 +283,109 @@ it('starts two staging drills through the injected transport after a real runboo
   } finally {
     unsubscribe();
   }
+});
+
+it('POST /api/drills starts exactly one staging drill for the named runbook', async () => {
+  const shop = shopTransport();
+  const fillDisk = platformPath('drill_fill_disk', 'staging');
+  const freeDisk = platformPath('free_disk', 'staging');
+  const reset = platformPath('drill_reset', 'staging');
+  const writes: string[] = [];
+  const transport: typeof fetch = async (input, options) => {
+    const url = new URL(String(input));
+    if (url.port !== String(PORTS.world)) return shop.transport(input, options);
+    const checkoutFails = shop.fail.staging;
+    if (options?.method === 'POST') {
+      writes.push(url.pathname);
+      switch (url.pathname) {
+        case fillDisk:
+          checkoutFails.add(SHOP_PATHS.checkout);
+          return new Response(null, { status: 204 });
+        case freeDisk:
+          checkoutFails.delete(SHOP_PATHS.checkout);
+          return Response.json({ freed_mb: 20 });
+        case reset:
+          checkoutFails.clear();
+          return new Response(null, { status: 204 });
+      }
+    }
+    switch (url.pathname) {
+      case platformPath('changes', 'staging'):
+      case platformPath('logs', 'staging'):
+        return Response.json([]);
+      case platformPath('config', 'staging'):
+        return Response.json({ version: 1, values: { QUOTA_MB: 20 } });
+      case platformPath('resources', 'staging'): {
+        const diskFull = checkoutFails.has(SHOP_PATHS.checkout);
+        return Response.json({
+          disk_used_pct: diskFull ? 100 : 0, disk_used_mb: diskFull ? 20 : 0, quota_mb: 20,
+          memory_mb: 10, uptime_s: 30, restarts_last_hour: 0,
+        });
+      }
+      case platformPath('dependencies', 'staging'):
+        return Response.json({ payment_provider: { status: 'up', p95_ms: 1 }, database: { status: 'up', p95_ms: 1 } });
+      default:
+        throw new Error(`Unexpected platform request ${url.pathname}`);
+    }
+  };
+  const runtime = startRuntime(transport);
+  const collectEvidence = attachEvidenceCollector(runtime, opsDirectory, transport);
+  const selected: Runbook = {
+    ...runbook, id: 'clear-temporary-files', title: 'Clear temporary files', when: 'The disk is full',
+    signature: { change_correlation: 'none', resource_flags: [DISK_FULL_FLAG], dependency_down: [] },
+    confirm: ['none', DISK_FULL_FLAG], action: 'free_disk_space', recreate: { [DISK_FULL_FLAG]: true },
+    level: 'ask', successes_in_a_row: 1, real_successes: 1,
+  };
+  const drills: LiveEvent[] = [];
+  const unsubscribe = runtime.subscribe(event => {
+    if (event.type === 'drill.started' || event.type === 'drill.finished') drills.push(event);
+  });
+  runtime.state.saveRunbook(runbook);
+  runtime.state.saveRunbook(selected);
+
+  try {
+    const request = runtime.respond('POST', JAGA_PATHS.drills, async () => ({ runbook_id: selected.id }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    const response = await request;
+    expect(response.status).toBe(202);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(drills.map(({ type }) => type)).toEqual(['drill.started']);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(writes).toEqual([fillDisk, freeDisk, reset]);
+    expect(drills.map(({ type, payload }) => [type, payload.runbook_id, payload.env, payload.passed])).toEqual([
+      ['drill.started', selected.id, 'staging', undefined],
+      ['drill.finished', selected.id, 'staging', true],
+    ]);
+    expect(drills[1].payload.drill_id).toBe(drills[0].payload.drill_id);
+    expect((await snapshot(runtime)).runbooks).toEqual(expect.arrayContaining([
+      runbook, { ...selected, drills_passed: 1, successes_in_a_row: 2 },
+    ]));
+  } finally {
+    unsubscribe();
+    collectEvidence();
+  }
+});
+
+it.each([
+  { body: { runbook_id: '' }, status: 400 },
+  { body: { runbook_id: 'unknown' }, status: 404 },
+])('POST /api/drills returns $status for invalid runbook selection', async ({ body, status }) => {
+  const runtime = createJagaRuntime(opsDirectory, shopTransport().transport, { command: false });
+  runtime.state.saveRunbook(runbook);
+  expect((await runtime.respond('POST', JAGA_PATHS.drills, async () => body)).status).toBe(status);
+});
+
+it('POST /api/drills returns 409 when staging already has an open incident', async () => {
+  const transport = vi.fn<typeof fetch>(async () => { throw new Error('Staging is occupied'); });
+  const runtime = createJagaRuntime(opsDirectory, transport, { command: false });
+  runtime.state.saveRunbook(runbook);
+  runtime.state.openIncident('staging');
+
+  const response = await runtime.respond('POST', JAGA_PATHS.drills, async () => ({ runbook_id: runbook.id }));
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ error: 'Staging already has an incident.' });
+  expect(transport).not.toHaveBeenCalled();
 });
 
 it('uses the supplied drill starter after the synchronous runbook update', async () => {

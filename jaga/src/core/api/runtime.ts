@@ -71,8 +71,9 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
   const watcher = createWatcher(state, transport);
   const guard = createGuard(state, events, audit, transport, () => resetting);
   const owner = attachOwner(opsDirectory, state, events, guard, transport);
+  const drillDependencies = { opsDirectory, state, events, guard, transport };
   const startDrills = options.startDrillsForRunbook ?? ((runbook: Runbook) =>
-    startDrillsForRunbook(runbook, { opsDirectory, state, events, guard, transport }));
+    startDrillsForRunbook(runbook, drillDependencies));
   events.subscribe(({ type, payload }) => {
     if (type !== 'runbook.created' || payload.sample === true) return;
     // Read after the repair's synchronous ladder update. Drill startup runs independently.
@@ -172,6 +173,9 @@ export function createJagaRuntime(opsDirectory: string, transport: typeof fetch 
     respond: createResponder({
       state: { snapshot: owner.snapshot, getIncident: state.getIncident }, stream: events.stream,
       reset, decideApproval: guard.decide, undo: owner.undo, updateSettings: owner.updateSettings,
+      startDrill: (runbook, reportStart) => startDrillsForRunbook(runbook, {
+        ...drillDependencies, count: 1, reportStart,
+      }),
     }),
   };
 }
