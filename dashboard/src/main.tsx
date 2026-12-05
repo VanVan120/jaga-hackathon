@@ -6,6 +6,7 @@ import { readTheme, saveTheme, type Theme } from './theme.ts';
 import './styles.css';
 import './incident-banner.css';
 import './change-view.css';
+import './motion.css';
 
 function Dashboard() {
   const [model, setModel] = useState(emptyModel);

@@ -1,0 +1,152 @@
+@property --banner-glow-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0turn;
+}
+
+.incident-banner-steps li[data-step='done'] {
+  background-color: color-mix(in srgb, var(--healthy) 12%, var(--card));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    --motion-out: cubic-bezier(0.2, 0.75, 0.25, 1);
+    --motion-status: 440ms ease-in-out;
+  }
+
+  .incident-banner,
+  .agent-headline,
+  :is(.panes, .agent-panels) > .pane,
+  .dashboard-view > [role='tabpanel']:not([hidden]),
+  .tab-panel :is(.tab-card, .trust-stage) {
+    animation: motion-rise 320ms var(--motion-out) var(--motion-delay, 0ms) backwards;
+  }
+
+  .agent-headline { --motion-delay: 45ms; }
+  :is(.panes, .agent-panels) > .pane { --motion-delay: 90ms; }
+  .dashboard-view > #panel-timeline { --motion-delay: 135ms; }
+  .agent-panels > .agent-call { --motion-delay: 180ms; }
+  .tab-panel :is(.tab-card, .trust-stage) {
+    --motion-delay: calc(65ms + var(--motion-stagger, 0ms));
+  }
+
+  /* Keep the stagger short as live rows accumulate. */
+  :where(.tab-cards, .trust-track, .agent-trace-lines, .incident-banner-lines) > :where(:nth-child(n + 2)) {
+    --motion-stagger: 40ms;
+  }
+  :where(.tab-cards, .trust-track, .agent-trace-lines, .incident-banner-lines) > :where(:nth-child(n + 3)) {
+    --motion-stagger: 80ms;
+  }
+  :where(.tab-cards, .trust-track, .agent-trace-lines, .incident-banner-lines) > :where(:nth-child(n + 4)) {
+    --motion-stagger: 120ms;
+  }
+  :where(.tab-cards, .trust-track, .agent-trace-lines, .incident-banner-lines) > :where(:nth-child(n + 5)) {
+    --motion-stagger: 160ms;
+  }
+  :where(.tab-cards, .trust-track, .agent-trace-lines, .incident-banner-lines) > :where(:nth-child(n + 6)) {
+    --motion-stagger: 200ms;
+  }
+  @supports (animation-delay: calc(sibling-index() * 1ms)) {
+    :where(.tab-cards, .trust-track, .agent-trace-lines, .incident-banner-lines) > * {
+      --motion-stagger: calc(420ms * (sibling-index() - 1) / (sibling-index() + 8));
+    }
+  }
+
+  .incident-banner {
+    position: relative;
+    transition: background-color var(--motion-status), border-color var(--motion-status);
+  }
+
+  .incident-banner h2 { transition: color var(--motion-status); }
+  .incident-banner-tag { transition: background-color var(--motion-status); }
+  .incident-banner[data-state='bug'] .incident-banner-tag { animation: none; }
+
+  /* The solved tag is a new element, so give its color a starting value. */
+  @starting-style {
+    .incident-banner[data-state='fixed'] .incident-banner-tag { background-color: var(--failing); }
+  }
+
+  @supports (mask-composite: exclude) {
+    .incident-banner::before {
+      content: '';
+      position: absolute;
+      inset: -3px;
+      border-radius: inherit;
+      padding: 3px;
+      pointer-events: none;
+      background: conic-gradient(from var(--banner-glow-angle),
+        transparent 0turn 0.74turn,
+        color-mix(in srgb, var(--failing) 40%, transparent) 0.87turn,
+        color-mix(in srgb, var(--failing) 55%, var(--white)) 0.95turn,
+        transparent 1turn);
+      mask: linear-gradient(var(--white) 0 0) content-box, linear-gradient(var(--white) 0 0);
+      mask-composite: exclude;
+      opacity: 0;
+      transition: opacity var(--motion-status);
+      animation: motion-glow-orbit 8s linear infinite paused;
+    }
+
+    .incident-banner[data-state='bug']::before {
+      opacity: 0.82;
+      animation-play-state: running;
+    }
+  }
+
+  .incident-banner-steps li { transition: border-color 240ms var(--motion-out); }
+  .incident-banner-steps li[data-step='active'] { animation: motion-step-pulse 2s ease-out infinite; }
+  .incident-banner-steps li[data-step='done'] { animation: motion-step-fill 280ms var(--motion-out); }
+  .incident-banner-steps li[data-step='done'] > span { animation: motion-tick 280ms var(--motion-out); }
+
+  .agent-trace-lines > li,
+  .incident-banner-lines > li,
+  .timeline-line-entering,
+  .change-view-line {
+    animation: motion-line-in 260ms var(--motion-out) var(--motion-stagger, 0ms) backwards;
+  }
+
+  :is(button:enabled, .break-drawer > summary, .theme-menu > summary) {
+    transition: translate 150ms var(--motion-out), scale 150ms var(--motion-out);
+  }
+
+  @media (hover: hover) {
+    :is(button:enabled, .break-drawer > summary, .theme-menu > summary):hover { translate: 0 -2px; }
+  }
+
+  :is(button:enabled, .break-drawer > summary, .theme-menu > summary):active {
+    translate: 0 1px;
+    scale: 0.98;
+  }
+}
+
+@keyframes motion-rise {
+  from { opacity: 0.65; translate: 0 8px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes motion-line-in {
+  from { opacity: 0.65; translate: -6px 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes motion-glow-orbit {
+  to { --banner-glow-angle: 1turn; }
+}
+
+@keyframes motion-step-pulse {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--banner-tone) 40%, transparent); }
+  70%, to { box-shadow: 0 0 0 4px transparent; }
+}
+
+@keyframes motion-step-fill {
+  from { background-color: var(--card); }
+}
+
+@keyframes motion-tick {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .incident-banner,
+  .incident-banner-steps li { transition: none; }
+}
