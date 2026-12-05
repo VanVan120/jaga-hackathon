@@ -71,10 +71,10 @@ function tabMarkup(markup: string, tab: 'trust' | 'learning' | 'audit' | 'report
   return markup.match(new RegExp(`id="panel-${tab}"[^>]*>(.*?)</section>`, 's'))?.[1] ?? '';
 }
 
-it('places the tab bar after all three panes and selects Timeline first', () => {
+it('keeps the tab bar above the three panes and selects Timeline first', () => {
   const markup = start().markup();
-  const tabs = markup.match(/role="tablist"[^>]*>(.*?)<\/[^>]+>\s*<[^>]*role="tabpanel"/s)?.[1] ?? '';
-  expect(markup.indexOf('Owner’s phone')).toBeLessThan(markup.indexOf('role="tablist"'));
+  const tabs = markup.match(/role="tablist"[^>]*>(.*?)<\/div>/s)?.[1] ?? '';
+  expect(markup.indexOf('role="tablist"')).toBeLessThan(markup.indexOf('Owner’s phone'));
   expect(Array.from(tabs.matchAll(/role="tab"[^>]*>([^<]+)/g), ([, label]) => label)).toEqual([
     'Timeline', 'Trust ladder', 'Learning', 'Audit log', 'Reports', 'How we built',
   ]);

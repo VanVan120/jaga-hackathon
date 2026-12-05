@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ACTION_NAMES, OWNER_LANGUAGES, TRUST_LEVELS, type TrustLevel } from '../../shared/src/contracts.ts';
 import { ACTION_COPY } from '../../shared/src/copy.ts';
 import counts from '../build-counts.json';
 import { fixedAloneShare, type DashboardModel, type DashboardSession } from './dashboard-state.ts';
+import { subscribeToLiveEvents } from './live-events.ts';
+import { record, textField, timestamp } from './record-fields.ts';
 
 const levels: Record<TrustLevel, string> = { shadow: 'Shadow', ask: 'L2 Ask permission', auto: 'L1 Automatic' };
 const languages = { en: 'EN', ms: 'BM', zh: '中文' };
@@ -14,11 +16,92 @@ interface PanelProps {
   commands?: DashboardSession;
 }
 
+const drillStatuses = {
+  started: 'Started', passed: 'Passed', failed: 'Failed', unknown: 'Result unavailable',
+} as const;
+
+interface DrillRow {
+  sequence: number;
+  t: string;
+  runbookId: string;
+  title?: string;
+  status: keyof typeof drillStatuses;
+}
+
+function DrillLane({ runbooks }: { runbooks: DashboardModel['details']['runbooks'] }) {
+  const [rows, setRows] = useState<DrillRow[]>([]);
+
+  useEffect(() => {
+    let lastSequence = 0;
+    return subscribeToLiveEvents(({ events: [latest] }) => {
+      if (!latest || latest.sequence <= lastSequence) return;
+      lastSequence = latest.sequence;
+      const { type, t, payload } = latest.event;
+      if (payload.sample === true) return;
+      if (type === 'state.reset') {
+        setRows([]);
+        return;
+      }
+      if (type !== 'drill.started' && type !== 'drill.finished') return;
+
+      const runbook = record(payload.runbook);
+      const runbookId = textField(payload.runbook_id) ?? textField(runbook?.id);
+      if (!runbookId || !timestamp(t)) return;
+
+      const title = textField(runbook?.title) ?? textField(payload.title);
+      const status = type === 'drill.started' ? 'started'
+        : payload.passed === true ? 'passed' : payload.passed === false ? 'failed' : 'unknown';
+      setRows((previous) => [{ sequence: latest.sequence, t, runbookId, title, status }, ...previous]);
+    });
+  }, []);
+
+  return (
+    <div className="drill-lane" role="region" aria-labelledby="drill-lane-title">
+      <h3 id="drill-lane-title">Fire drills</h3>
+      <div aria-live="polite" aria-relevant="additions">
+        {rows.length ? (
+          <ol className="drill-lane-list">
+            {rows.map(({ sequence, t, runbookId, title, status }) => (
+              <li key={sequence}>
+                <strong>{runbooks.find(({ id }) => id === runbookId)?.title ?? title ?? `Runbook ${runbookId}`}</strong>
+                <span className="drill-status" data-status={status}>{drillStatuses[status]}</span>
+                <time dateTime={t}>{time.format(new Date(t))}</time>
+              </li>
+            ))}
+          </ol>
+        ) : <p>No drills yet</p>}
+      </div>
+    </div>
+  );
+}
+
 export function TrustLadder({ model, commands }: PanelProps) {
   return (
     <>
       <h2 className="pane-title">Trust ladder</h2>
       {model.details.runbooks.length === 0 && <p>No runbooks yet</p>}
+      <ol className="trust-track" aria-label="Trust levels">
+        {TRUST_LEVELS.map((level) => {
+          const runbooks = model.details.runbooks.filter((runbook) => runbook.level === level);
+          return (
+            <li className="trust-stage" data-level={level} data-occupied={runbooks.length > 0} key={level}>
+              <p className="trust-stage-name">{levels[level]}</p>
+              <ul className="trust-stage-markers">
+                {runbooks.map((runbook) => (
+                  <li className="trust-marker" key={runbook.id}>
+                    <strong>{runbook.title ?? `Runbook ${runbook.id}`}</strong>
+                    <dl className="trust-marker-counts">
+                      <div><dt>Successes in a row</dt><dd>{runbook.successes_in_a_row ?? '—'}</dd></div>
+                      <div><dt>Drills passed</dt><dd>{runbook.drills_passed ?? '—'}</dd></div>
+                    </dl>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          );
+        })}
+      </ol>
+      <DrillLane runbooks={model.details.runbooks} />
       <div className="tab-cards">
         {model.details.runbooks.map((runbook) => {
           const status = model.drillRequests[runbook.id];

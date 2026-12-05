@@ -59,6 +59,7 @@ it('shows live journey percentages and both per-minute charts alongside the snap
   page.send('journey.sample', { env: 'prod', journey: 'checkout', ok: false }, later);
   await vi.waitFor(() => expect(page.markup()).toContain('50%'));
   expect(fetchState).toHaveBeenCalledWith(JAGA_PATHS.state, expect.any(Object));
+  expect(page.markup()).toContain('<h3>Customer checks</h3>');
   expect(page.markup()).toMatch(/Menu<\/dt><dd[^>]*>100%/);
   expect(page.markup()).toMatch(/Cart<\/dt><dd[^>]*>0%/);
   expect(page.markup()).toContain('Checkout passes / min');
@@ -106,6 +107,8 @@ it('merges buffered steps without rewinding a newer status-only snapshot', async
   expect(markup.match(/<span>Investigating<\/span>/g)).toHaveLength(1);
   expect(markup).toContain('<span>Repairing</span>');
   expect(markup).toContain('Looked at shop activity');
+  expect(markup).toMatch(/<li class="timeline-line" data-live="true"><time[^>]*>[^<]*<\/time><span>Looked at shop activity<\/span><\/li>/);
+  expect(markup).toMatch(/<li class="timeline-line"><time[^>]*>[^<]*<\/time><span>Repairing<\/span><\/li>/);
   expect(markup.indexOf('Looked at shop activity')).toBeLessThan(markup.indexOf('<span>Repairing</span>'));
   page.stop();
 });
@@ -163,10 +166,10 @@ it('updates shop status, share of incidents fixed alone, and distinct runbook co
   page.send('runbook.created', { runbook_id: 'runbook-1' });
   page.send('runbook.created', { runbook_id: 'runbook-2' });
   expect(page.markup()).toMatch(/Fixed alone<\/dt><dd[^>]*>50%/);
-  expect(page.markup()).toMatch(/Runbooks<\/dt><dd[^>]*>2/);
+  expect(page.markup()).toMatch(/Learned fixes<\/dt><dd[^>]*>2/);
   page.send('state.reset', {});
-  expect(page.markup()).toContain('No incident detected');
-  expect(page.markup()).toMatch(/Runbooks<\/dt><dd[^>]*>0/);
+  expect(page.markup()).toContain('Waiting for the first incident. Press a break button.');
+  expect(page.markup()).toMatch(/Learned fixes<\/dt><dd[^>]*>0/);
   page.stop();
 });
 
@@ -251,13 +254,18 @@ it('emphasizes the Break it drawer control with the violet accent and bold white
   expect(style).toMatch(/font-weight:\s*(?:bold|[7-9]\d\d)\s*;/);
 });
 
-it('uses a compact outlined theme toggle with the header text colour', () => {
+it('places the theme switch inside a closed, compact outlined menu', () => {
+  const page = start();
+  const menu = page.markup().match(/<details class="theme-menu">(.*?)<\/details>/s)?.[1] ?? '';
+  expect(menu).toMatch(/<summary[^>]*aria-label="Theme options"[^>]*>⋯<\/summary>/);
+  expect(menu).toMatch(/<button[^>]*>Switch to dark mode<\/button>/);
   const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
-  const style = css.match(/\.theme-toggle\s*\{([^}]+)\}/)?.[1] ?? '';
+  const style = css.match(/\.theme-menu > summary\s*\{([^}]+)\}/)?.[1] ?? '';
   expect(style).toMatch(/border:\s*1px solid currentColor/);
   expect(style).toMatch(/background:\s*transparent/);
   expect(style).toMatch(/color:\s*var\(--text\)/);
-  expect(style).toMatch(/font-size:\s*(?:0\.\d+|1)rem\s*;/);
+  expect(style).toMatch(/width:\s*2\.75rem\s*;/);
+  page.stop();
 });
 
 it('uses the supplied Baiki marks, follows the laptop theme, and remembers the toggle', () => {
