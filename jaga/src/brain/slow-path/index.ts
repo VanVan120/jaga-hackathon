@@ -13,6 +13,7 @@ import { createRunbookStore } from '../runbooks/index.ts';
 import { investigate } from '../workers/investigator/index.ts';
 import type { CodexCommand } from '../workers/investigator/process.ts';
 import { requestApproval, type VerifiedAction } from './approval.ts';
+import { withRunbookMetadata } from './runbook-metadata.ts';
 
 export interface SlowPathOptions {
   command?: CodexCommand | false;
@@ -112,7 +113,8 @@ export function createIncidentPaths(
     const recommendation = recommendations.get(incident.id);
     recommendations.delete(incident.id);
     if (incident.status !== 'resolved' || !recommendation?.verified) return;
-    const { answer, repair } = recommendation;
+    const { answer: draft, repair } = recommendation;
+    const answer = draft && withRunbookMetadata(draft);
     const book = runbooks.recordResolved(incident, answer, repair);
     if (book) recordLadderResult(state, events, book.id, 'real', true);
     if (answer) options.recordResolved?.(state.getIncident(incident.id)!, answer, repair);
