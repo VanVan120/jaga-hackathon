@@ -7,6 +7,52 @@ const assignments = new RegExp(
   'gi',
 );
 
+const emailLocalPartChars = "\\p{L}\\p{N}.!#$%&*+/=?^_`{|}~-";
+const emails = new RegExp(
+  String.raw`(?<![${emailLocalPartChars}])[${emailLocalPartChars}]['${emailLocalPartChars}]*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+`,
+  'gu',
+);
+const myKadNumbers = /(?<!\d)\d{6}-\d{2}-\d{4}(?!\d)/g;
+const malaysianPhones = /(?<![\d+])(?:\+60[ \t-]*(?:\([1-9]\d?\)[ \t-]*\d(?:[ \t-]?\d){5,7}|[1-9](?:[ \t-]?\d){7,9})|01\d(?:[ \t-]?\d){7,8})(?!\d)/g;
+const plainOrHyphenatedNumbers = /\d+(?:[ \t]*-[ \t]*\d+)*/g;
+const fourDigitGroups = /(?<![\d-])\d{4}(?:[ \t]+\d{4}){3,}(?![\d-])/g;
+const fourGroups = /\d{4}(?:[ \t]+\d{4}){3}/g;
+const spacedAmexFormat = /(?<![\d-])\d{4}[ \t]+\d{6}[ \t]+\d{5}(?![\d-])/g;
+const otherSpacedNumbers = /(?<![\d-])\d+(?:[ \t]+\d+)+(?![\d-])/g;
+
+function maskCard(candidate: string) {
+  const digits = candidate.replace(/\D/g, '');
+  if (digits.length < 13 || digits.length > 19) return candidate;
+  let sum = 0;
+  for (let offset = 0; offset < digits.length; offset++) {
+    let digit = Number(digits[digits.length - 1 - offset]);
+    if (offset % 2 === 1) {
+      digit *= 2;
+      if (digit > 9) digit -= 9;
+    }
+    sum += digit;
+  }
+  return sum % 10 === 0 ? '[CARD]' : candidate;
+}
+
+function maskCards(input: string) {
+  return input.replace(plainOrHyphenatedNumbers, maskCard)
+    .replace(fourDigitGroups, (groups) => {
+      // Only split a run into 16-digit cards when every group belongs to a complete candidate.
+      if (groups.replace(/\D/g, '').length % 16 !== 0) return groups;
+      return groups.replace(fourGroups, maskCard);
+    })
+    .replace(spacedAmexFormat, maskCard)
+    .replace(otherSpacedNumbers, maskCard);
+}
+
+export function maskPersonalText(input: string) {
+  return maskCards(input
+    .replace(emails, '[EMAIL]')
+    .replace(myKadNumbers, '[MYKAD]')
+    .replace(malaysianPhones, '[PHONE]'));
+}
+
 function isSecretKey(key: string) {
   const upper = key.toUpperCase();
   return SECRET_KEY_PARTS.some((part) => upper.includes(part));
@@ -69,17 +115,23 @@ export function evidenceRedactor(config: PlatformConfig, changes: PlatformChange
     return pattern ? masked.replace(pattern, SECRET_MASK) : masked;
   }
 
-  function value(input: unknown): unknown {
+  function freeText(input: string) {
+    return maskPersonalText(text(input));
+  }
+
+  function value(input: unknown, freeTextField?: string): unknown {
     if (typeof input === 'string') return text(input);
     if (typeof input === 'number' && secrets.has(String(input))) return SECRET_MASK;
-    if (Array.isArray(input)) return input.map(value);
+    if (Array.isArray(input)) return input.map((entry) => value(entry, freeTextField));
     if (!input || typeof input !== 'object') return input;
     const object = input as Record<string, unknown>;
     return Object.fromEntries(Object.entries(object).map(([key, entry]) => {
       if (key === 'key' && describedSetting(object) !== undefined) return [key, entry];
-      return [text(key), isSecretEntry(object, key) ? SECRET_MASK : value(entry)];
+      if (isSecretEntry(object, key)) return [text(key), SECRET_MASK];
+      if (key === freeTextField && typeof entry === 'string') return [text(key), freeText(entry)];
+      return [text(key), value(entry, freeTextField)];
     }));
   }
 
-  return { text, value };
+  return { text, freeText, value };
 }

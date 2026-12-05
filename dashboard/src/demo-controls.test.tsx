@@ -219,8 +219,8 @@ it('asks once before reset and returns the dashboard to its start in under 5 sec
   expect(performance.now() - started).toBeLessThan(5_000);
   expect(confirm).toHaveBeenCalledTimes(2);
   expect(page.posts).toEqual([{ path: JAGA_PATHS.reset, body: undefined }]);
-  expect(page.markup()).toContain('No incident detected');
-  expect(page.markup()).toMatch(/Runbooks<\/dt><dd[^>]*>0/);
+  expect(page.markup()).toContain('Waiting for the first incident. Press a break button.');
+  expect(page.markup()).toMatch(/Learned fixes<\/dt><dd[^>]*>0/);
   expect(page.markup()).not.toContain(detected.en);
   expect(page.markup()).not.toContain(`>${BUTTON_COPY.approve.en}</button>`);
 });

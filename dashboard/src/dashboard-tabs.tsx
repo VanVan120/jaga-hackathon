@@ -13,18 +13,12 @@ const tabs = [
 
 export type DashboardTab = typeof tabs[number]['id'];
 
-interface TabsProps {
-  model: DashboardModel;
-  commands?: DashboardSession;
+interface TabBarProps {
   active: DashboardTab;
   select: (tab: DashboardTab) => void;
 }
 
-export function DashboardTabs({ model, commands, active, select }: TabsProps) {
-  useEffect(() => {
-    if (active === 'audit') void commands?.refreshAudit();
-  }, [active, commands, model.incidents]);
-
+export function DashboardTabs({ active, select }: TabBarProps) {
   function move(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     let next: number;
     switch (event.key) {
@@ -40,14 +34,29 @@ export function DashboardTabs({ model, commands, active, select }: TabsProps) {
   }
 
   return (
+    <div className="dashboard-tabs" role="tablist" aria-label="Dashboard views">
+      {tabs.map(({ id, label }, index) => (
+        <button type="button" role="tab" key={id} id={`tab-${id}`} aria-controls={`panel-${id}`}
+          aria-selected={active === id} tabIndex={active === id ? 0 : -1}
+          onClick={() => select(id)} onKeyDown={(event) => move(event, index)}>{label}</button>
+      ))}
+    </div>
+  );
+}
+
+interface TabPanelProps {
+  model: DashboardModel;
+  commands?: DashboardSession;
+  active: DashboardTab;
+}
+
+export function DashboardTabPanels({ model, commands, active }: TabPanelProps) {
+  useEffect(() => {
+    if (active === 'audit') void commands?.refreshAudit();
+  }, [active, commands, model.incidents]);
+
+  return (
     <>
-      <div className="dashboard-tabs" role="tablist" aria-label="Dashboard views">
-        {tabs.map(({ id, label }, index) => (
-          <button type="button" role="tab" key={id} id={`tab-${id}`} aria-controls={`panel-${id}`}
-            aria-selected={active === id} tabIndex={active === id ? 0 : -1}
-            onClick={() => select(id)} onKeyDown={(event) => move(event, index)}>{label}</button>
-        ))}
-      </div>
       {tabs.map((tab) => {
         if (!('panel' in tab)) return null;
         const { id, panel: Panel } = tab;

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   ACTION_NAMES, DISK_FULL_FLAG, MAX_ACTION_ATTEMPTS, TRUST_LEVELS,
-  type ActionName, type ApprovalDecision, type Environment, type EventType, type Incident, type TrustLevel,
+  type ApprovalDecision, type Environment, type EventType, type Incident, type TrustLevel,
 } from '../../../../shared/src/contracts.ts';
 import { levelOf } from '../../brain/ladder/index.ts';
 import { ACTION_POLICY, noParams, prepareRepair, type PreparedRepair, type SelectConfig } from '../actions/catalog.ts';
@@ -11,6 +11,7 @@ import type { createAuditLog } from '../audit/index.ts';
 import type { createEvents } from '../api/events.ts';
 import type { createStateStore } from '../incidents/state.ts';
 import { guardedPlatform } from './platform.ts';
+import { ACTION_REGISTRY, REGISTRY_VERSION, layerForAction } from './registry.ts';
 
 interface Proposal {
   incident: Incident;
@@ -57,8 +58,16 @@ export function createGuard(
     }
   }
 
-  function refusal(id: string, reason: string, action?: ActionName) {
-    audit.append('proposal', { incident_id: id, ...(action && { action }), ok: false, reason });
+  function record(
+    type: Parameters<typeof audit.append>[0], fields: Record<string, unknown> & { action: string }, level: TrustLevel,
+  ) {
+    // The catalog's owner handoff performs no repair and is capped at ask.
+    const layer = fields.action === 'escalate_to_human' ? 'L2' : layerForAction(fields.action, level);
+    audit.append(type, { ...fields, layer, registry_version: REGISTRY_VERSION });
+  }
+
+  function refusal(id: string, reason: string, action: string, level: TrustLevel = 'ask') {
+    record('proposal', { incident_id: id, action, ok: false, reason }, level);
   }
 
   function proposalBlock(incident: Incident | undefined) {
@@ -89,10 +98,10 @@ export function createGuard(
     }
     let audited = false;
     try {
-      audit.append('undo', {
+      record('undo', {
         incident_id: incident.id, action: repair.command.action, action_params: reversal.command.params,
         ok, written, ...(actor && { actor }),
-      });
+      }, proposal.level);
       audited = true;
     } catch {
       console.error(`Could not record the undo for incident ${incident.id}.`);
@@ -130,14 +139,14 @@ export function createGuard(
     } catch {
       // A transport error can occur after the platform has applied the change.
     }
-    audit.append('action', { ...payload, ok });
+    record('action', { ...payload, ok }, proposal.level);
     publish('action.finished', { ...payload, ok });
     if (!ok) return undefined;
 
     state.transition(id, 'verifying');
     const firstPassing = await verifyJourneys(env, events.subscribe);
     const passed = firstPassing !== undefined;
-    audit.append('verification', { ...payload, ok: passed });
+    record('verification', { ...payload, ok: passed }, proposal.level);
     publish(passed ? 'verify.passed' : 'verify.failed', payload);
     return firstPassing;
   }
@@ -167,7 +176,7 @@ export function createGuard(
     else if (!await repair.ready().catch(() => false)) reason = 'The shop changed or could not be checked before the repair.';
     reason ??= trustRefusal(proposal);
     if (reason) {
-      audit.append('action', { ...actionPayload(proposal), ok: false, reason });
+      record('action', { ...actionPayload(proposal), ok: false, reason }, level);
       escalate(id, reason);
       return;
     }
@@ -179,7 +188,7 @@ export function createGuard(
     const withdrawn = trustRefusal(proposal);
     if (withdrawn) {
       const payload = { ...actionPayload(proposal), ok: false, reason: withdrawn };
-      audit.append('action', payload);
+      record('action', payload, level);
       publish('action.finished', payload);
       escalate(id, withdrawn);
       return;
@@ -238,27 +247,37 @@ export function createGuard(
     incident: Incident, action: string, params: unknown, requestedLevel: TrustLevel, select?: SelectConfig,
   ) {
     const name = ACTION_NAMES.find((name) => name === action);
-    if (!name) return refusal(incident.id, 'Action is outside the catalog');
-    if (!TRUST_LEVELS.includes(requestedLevel)) return refusal(incident.id, 'Invalid trust level', name);
-
-    const latest = state.getIncident(incident.id);
-    const blocked = proposalBlock(latest);
-    if (!latest || blocked || preparing.has(incident.id)) {
-      return refusal(incident.id, blocked ?? 'Incident cannot accept a proposal', name);
+    if (!name) {
+      const restricted = ACTION_REGISTRY.find((entry) => entry.kind === 'restricted' && entry.id === action);
+      const reason = 'Action is outside the catalog';
+      try {
+        refusal(incident.id, reason, restricted?.id ?? 'unclassified');
+      } finally {
+        if (!preparing.has(incident.id) && !proposalBlock(state.getIncident(incident.id))) {
+          escalate(incident.id, reason);
+        }
+      }
+      return;
     }
+    if (!TRUST_LEVELS.includes(requestedLevel)) return refusal(incident.id, 'Invalid trust level', name);
 
     const cap = ACTION_POLICY[name].cap;
     const level = TRUST_LEVELS.indexOf(requestedLevel) > TRUST_LEVELS.indexOf(cap) ? cap : requestedLevel;
+    const latest = state.getIncident(incident.id);
+    const blocked = proposalBlock(latest);
+    if (!latest || blocked || preparing.has(incident.id)) {
+      return refusal(incident.id, blocked ?? 'Incident cannot accept a proposal', name, level);
+    }
     if (name === 'escalate_to_human') {
-      if (!noParams(params)) return refusal(incident.id, 'Action precheck failed', name);
+      if (!noParams(params)) return refusal(incident.id, 'Action precheck failed', name, level);
       const payload = { incident_id: incident.id, action: name, action_params: {}, level };
-      audit.append('proposal', { ...payload, ok: true });
+      record('proposal', { ...payload, ok: true }, level);
       if (level === 'shadow') {
         publish('incident.step', payload);
         return;
       }
       // Escalating alerts the owner without spending a shop repair attempt.
-      audit.append('action', { ...payload, ok: true });
+      record('action', { ...payload, ok: true }, level);
       escalate(incident.id, 'The shop needs a developer to check it safely.');
       return;
     }
@@ -279,18 +298,18 @@ export function createGuard(
         if (!state.getIncident(incident.id)) return;
       }
       const blocked = proposalBlock(state.getIncident(incident.id));
-      if (blocked) return refusal(incident.id, blocked, name);
+      if (blocked) return refusal(incident.id, blocked, name, level);
       if (precheckFailure) {
-        refusal(incident.id, precheckFailure, name);
+        refusal(incident.id, precheckFailure, name, level);
         if (select) throw new Error(precheckFailure);
         return;
       }
       if (!repair) {
         if (select) {
           const reason = 'The settings history has no confirmed previous version to restore.';
-          refusal(incident.id, reason, name);
+          refusal(incident.id, reason, name, level);
           escalate(incident.id, reason);
-        } else refusal(incident.id, 'Action precheck failed', name);
+        } else refusal(incident.id, 'Action precheck failed', name, level);
         return;
       }
       const proposal: Proposal = { incident: latest, repair, level };
@@ -300,14 +319,14 @@ export function createGuard(
       if (level === 'ask') {
         const id = randomUUID();
         const request = { ...payload, approval_id: id };
-        audit.append('proposal', { ...request, ...previousVersion, ok: true });
+        record('proposal', { ...request, ...previousVersion, ok: true }, level);
         state.transition(incident.id, 'awaiting_approval');
         proposals.set(id, proposal);
         publish('approval.requested', request);
         return { approvalId: id };
       }
 
-      audit.append('proposal', { ...payload, ...previousVersion, ok: true });
+      record('proposal', { ...payload, ...previousVersion, ok: true }, level);
       if (level === 'auto') startExecution(proposal);
       else publish('incident.step', payload);
       return level;
@@ -335,7 +354,7 @@ export function createGuard(
     if (state.getIncident(incident.id)?.status !== 'awaiting_approval' || active.has(incident.env)) return false;
 
     const payload = { incident_id: incident.id, action: repair.command.action, approval_id: id, decision };
-    audit.append('approval', payload);
+    record('approval', payload, proposal.level);
     proposal.decision = decision;
     if (decision === 'approve') startExecution(proposal);
     publish('approval.decided', payload);
